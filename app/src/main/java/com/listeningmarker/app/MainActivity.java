@@ -48,7 +48,7 @@ public class MainActivity extends Activity {
         LinearLayout times=row();elapsed=text("00:00",13,MUTED,false);total=text("00:00",13,MUTED,false);times.addView(elapsed,new LinearLayout.LayoutParams(0,-2,1));times.addView(total);card.addView(times);space(card,12);
         LinearLayout controls=row();fill(controls,button("上一题",GREEN,PALE,()->step(-1)),1);play=button("▶ 播放",WHITE,GREEN,this::toggle);fill(controls,play,2);fill(controls,button("下一题",GREEN,PALE,()->step(1)),1);card.addView(controls);space(card,8);
         LinearLayout extras=row();fill(extras,button("−5 秒",GREEN,PALE,()->jump(pos()-5000)),1);speedButton=button("1.0×",GREEN,PALE,this::chooseSpeed);fill(extras,speedButton,1);fill(extras,button("＋5 秒",GREEN,PALE,()->jump(pos()+5000)),1);card.addView(extras);space(card,12);
-        addButton=button("＋ 标记当前为第 1 题",WHITE,GREEN,this::addMark);card.addView(addButton,new LinearLayout.LayoutParams(-1,dp(55)));space(card,8);card.addView(button("✨ 离线自动识别题号",WHITE,GREEN,this::offlineMenu));space(card,8);card.addView(button("手动导入 AI 识别结果",GREEN,PALE,this::aiMarkers));root.addView(card);space(root,16);
+        addButton=button("＋ 标记当前为第 1 题",WHITE,GREEN,this::addMark);card.addView(addButton,new LinearLayout.LayoutParams(-1,dp(55)));space(card,8);card.addView(button("⚡ 四级极速分题（无需模型）",WHITE,GREEN,()->{if(!ready||current==null){toast("请先导入音频");return;}new AlertDialog.Builder(this).setTitle("四级极速分题").setMessage("检测音频中的真实答题停顿，并校验 25 题与 8 组材料结构。不需要下载模型。时间为停顿推定，导入前请试听核对。").setPositiveButton("开始",(d,w)->startOffline(true)).setNegativeButton("取消",null).show();}));space(card,8);card.addView(button("Whisper 语音识别（较慢）",GREEN,PALE,this::offlineMenu));space(card,8);card.addView(button("手动导入 AI 识别结果",GREEN,PALE,this::aiMarkers));root.addView(card);space(root,16);
         LinearLayout markers=panel();LinearLayout heading=row();heading.addView(text("题号目录",19,INK,true),new LinearLayout.LayoutParams(0,-2,1));count=text("0 个标记",12,MUTED,false);heading.addView(count);markers.addView(heading);space(markers,8);markRows=column();markers.addView(markRows);root.addView(markers);space(root,12);root.addView(text("点击题号直接跳转，长按或点击 ⋯ 修改标记。所有音频和题号保存在本机。",12,MUTED,false));renderMarks();}
     private void offlineMenu(){
         if(offlineBusy){toast("已有离线任务正在运行");return;}
@@ -63,7 +63,7 @@ public class MainActivity extends Activity {
             if(!ready||current==null){toast("请先导入音频");return;}
             new AlertDialog.Builder(this).setTitle("离线识别题号")
                 .setMessage("使用手机 CPU 识别当前音频，长音频可能耗时并发热。请保持 App 在前台。\n仅提取明确的 Question + 题号，范围提示不算独立题。结果可能漏题或有时间偏差，需要试听核对。")
-                .setPositiveButton("开始识别",(d,w)->startOffline()).setNegativeButton("取消",null).show();
+                .setPositiveButton("开始识别",(d,w)->startOffline(false)).setNegativeButton("取消",null).show();
         }catch(Throwable e){toast("离线识别组件无法加载："+e.getClass().getSimpleName());}
     }
     private ProgressDialog offlineProgress(String title,OfflineWhisper job){
@@ -78,20 +78,20 @@ public class MainActivity extends Activity {
                 final String msg=error;runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;d.dismiss();if(msg==null){new AlertDialog.Builder(this).setTitle("模型已准备好").setMessage("以后无需联网。现在可以自动识别音频题号。").setPositiveButton("继续",(a,b)->offlineMenu()).setNegativeButton("关闭",null).show();}else new AlertDialog.Builder(this).setTitle("模型准备未完成").setMessage(msg+"\n可重试或手动下载指定模型：\nhttps://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin").setPositiveButton("关闭",null).show();});}).start();
         }catch(Throwable e){offlineBusy=false;offlineJob=null;toast("无法启动模型准备");}
     }
-    private void startOffline(){
+    private void startOffline(boolean fast){
         if(offlineBusy||current==null||!ready)return;
         final Track target=current;final int max=duration;
         if(playing())toggle();
-        OfflineWhisper job=new OfflineWhisper(this);offlineJob=job;offlineBusy=true;getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);ProgressDialog d=offlineProgress("离线识别题号",job);
+        OfflineWhisper job=new OfflineWhisper(this);offlineJob=job;offlineBusy=true;getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);ProgressDialog d=offlineProgress(fast?"四级极速分题":"Whisper 语音识别",job);
         new Thread(()->{ArrayList<OfflineWhisper.Candidate> results=null;String error=null;
-            try{results=job.recognize(new File(getFilesDir(),target.id+".audio"),(phase,n)->runOnUiThread(()->{if(d.isShowing()){d.setMessage(phase);d.setProgress(n);}}));}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
+            try{File audio=new File(getFilesDir(),target.id+".audio");OfflineWhisper.Progress progress=(phase,n)->runOnUiThread(()->{if(d.isShowing()){d.setMessage(phase);d.setProgress(n);}});results=fast?job.recognizeCet4(audio,progress):job.recognize(audio,progress);}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
             final ArrayList<OfflineWhisper.Candidate> list=results;final String msg=error;
             runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);d.dismiss();
                 if(msg!=null){new AlertDialog.Builder(this).setTitle("识别未完成").setMessage(msg).setPositiveButton("关闭",null).show();return;}
                 if(current!=target||!ready)return;ArrayList<Mark> incoming=new ArrayList<>();StringBuilder preview=new StringBuilder();HashSet<Integer> usedTimes=new HashSet<>();
                 if(list!=null)for(OfflineWhisper.Candidate c:list){if(c.ms>=max||!usedTimes.add(c.ms))continue;incoming.add(new Mark(c.ms,"第 "+c.question+" 题"));preview.append("第 ").append(c.question).append(" 题  ").append(time(c.ms)).append("\n").append(c.evidence).append("\n\n");}
-                if(incoming.isEmpty()){new AlertDialog.Builder(this).setTitle("未找到可靠题号").setMessage("模型未识别到足够可靠的 Question + 题号。没有生成猜测标记。可以手动标记。").setPositiveButton("关闭",null).show();return;}
-                new AlertDialog.Builder(this).setTitle("识别到 "+incoming.size()+" 个候选题号").setMessage(preview+"\n时间为模型估计值，可能漏题。合并会保留已有标记。").setPositiveButton("合并标记",(a,b)->applyAI(target,incoming,false)).setNegativeButton("取消",null).show();
+                if(incoming.isEmpty()){new AlertDialog.Builder(this).setTitle("未找到可靠题号").setMessage(fast?"未发现完整且符合四级结构的 25 段答题停顿，或首题位置无法可靠推定。没有生成猜测标记。可使用 Whisper 或手动标记。":"模型未识别到足够可靠的 Question + 题号。建议尝试四级极速分题。").setPositiveButton("关闭",null).show();return;}
+                new AlertDialog.Builder(this).setTitle("识别到 "+incoming.size()+" 个候选题号").setMessage(preview+(fast?"\n时间由真实停顿推定，不是语音转录结果。组首题尤其需要核对。":"\n时间为模型估计值，可能漏题。")+"合并会保留已有标记。").setPositiveButton("合并标记",(a,b)->applyAI(target,incoming,false)).setNegativeButton("取消",null).show();
             });}).start();
     }
     private String aiPrompt(){return "请分析我上传的英语听力音频（文件名："+current.name+"，时长："+time(duration)+"）。只根据实际可读取的音频或带时间戳的转录识别题号。记录每个明确读出的题号及其播报起始时间；若多题共用材料，单独记录各题问题的起始时间，不要把 Questions 8 to 11 等范围提示误当成四个独立题号。不要凭常见考试结构编造时间；无法确定的题省略。若无法读取音频，请明确告诉我，不要猜测。请只返回 JSON 数组，格式为 [{\"question\":1,\"time_ms\":35000},{\"question\":2,\"time_ms\":108000}]。示例数字仅示范格式，不是真实识别结果。";}

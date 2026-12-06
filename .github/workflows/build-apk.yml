@@ -25,8 +25,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Test CET4 pause structure
+        run: |
+          mkdir -p /tmp/cet4-test
+          javac -d /tmp/cet4-test app/src/main/java/com/listeningmarker/app/Cet4Pauses.java tests/Cet4PausesTest.java
+          java -cp /tmp/cet4-test com.listeningmarker.app.Cet4PausesTest
       - run: gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: ListeningMarker-v2-APK
+          name: ListeningMarker-v21-APK
           path: app/build/outputs/apk/debug/app-debug.apk

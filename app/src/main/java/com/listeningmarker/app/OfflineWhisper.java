@@ -64,6 +64,25 @@ final class OfflineWhisper {
         if(!SHA.equals(hash.toString()))throw new IOException("模型 SHA-256 不匹配，请重新下载指定模型");
         check();p.update("模型准备完成",100);
     }
+    ArrayList<Candidate> recognizeCet4(File audio,Progress p)throws Exception{
+        check();File pcm=File.createTempFile("cet4-",".pcm",context.getCacheDir());
+        try{
+            p.update("快速分题：解码音频",0);
+            decode(audio,pcm,(phase,n)->p.update("快速分题：解码音频",n*70/100));
+            check();p.update("检测真实答题停顿",72);
+            ArrayList<Cet4Pauses.Hit> best=new ArrayList<>();
+            for(int threshold:new int[]{260,180,360}){
+                check();ArrayList<Cet4Pauses.Span> spans;
+                try(InputStream in=new BufferedInputStream(new FileInputStream(pcm))){spans=Cet4Pauses.scan(in,threshold,this::check);}
+                ArrayList<Cet4Pauses.Hit> hits=Cet4Pauses.identify(spans);
+                if(hits.size()>best.size())best=hits;
+                if(best.size()==25)break;
+            }
+            ArrayList<Candidate> result=new ArrayList<>();
+            for(Cet4Pauses.Hit h:best)result.add(new Candidate(h.question,h.ms,0,h.groupStart?"材料首题 · 依据短停顿估计，请试听":"根据上一题答题停顿结束定位，请试听"));
+            p.update("停顿检测完成",100);return result;
+        }finally{pcm.delete();}
+    }
     ArrayList<Candidate> recognize(File audio,Progress p)throws Exception{
         if(!hasModel(context))throw new IOException("请先准备模型");check();
         File pcm=File.createTempFile("whisper-",".pcm",context.getCacheDir());
@@ -77,7 +96,7 @@ final class OfflineWhisper {
                 for(long offset=0;offset<samples;offset+=STEP){
                     check();int n=(int)Math.min(WINDOW,samples-offset);if(n<RATE/4)break;
                     in.seek(offset*2);byte[] raw=new byte[n*2];in.readFully(raw);short[] block=new short[n];ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(block);
-                    p.update("离线识别 "+(offset/RATE/60)+" 分 "+(offset/RATE%60)+" 秒",(int)(offset*100/samples));
+                    p.update("Whisper 正在识别第 "+(offset/STEP+1)+"/"+((samples+STEP-1)/STEP)+" 段（每段约30秒）",Math.max(1,(int)(offset*100/samples)));
                     String[] tokens=infer(engine,block,Math.max(1,Runtime.getRuntime().availableProcessors()-2));check();
                     for(Candidate c:extract(tokens,(int)(offset*1000/RATE),n*1000L/RATE)){
                         if(c.ms<0||c.ms>=samples*1000/RATE)continue;
@@ -102,7 +121,7 @@ final class OfflineWhisper {
             if(RANGE.matcher(text.substring(m.end())).find())continue;
             String number=m.group(1).toLowerCase(Locale.US).replace('-',' ');int q=0;
             try{q=Integer.parseInt(number);}catch(NumberFormatException ignored){for(int i=0;i<WORDS.length;i++)if(WORDS[i].equals(number)){q=i+1;break;}}
-            if(q<1||q>99)continue;
+            if(q<1||q>25)continue;
             int t=-1;float score=1;boolean valid=false;for(int i=0;i<starts.size();i++)if(ends.get(i)>m.start()&&starts.get(i)<m.end()){
                 if(!valid){t=times.get(i);valid=true;}score=Math.min(score,conf.get(i));
             }
