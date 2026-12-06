@@ -76,10 +76,10 @@ final class OfflineWhisper {
                 try(InputStream in=new BufferedInputStream(new FileInputStream(pcm))){spans=Cet4Pauses.scan(in,threshold,this::check);}
                 ArrayList<Cet4Pauses.Hit> hits=Cet4Pauses.identify(spans);
                 if(hits.size()>best.size())best=hits;
-                if(best.size()==25)break;
+                if(best.size()==28)break;
             }
             ArrayList<Candidate> result=new ArrayList<>();
-            for(Cet4Pauses.Hit h:best)result.add(new Candidate(h.question,h.ms,0,h.groupStart?"材料首题 · 依据短停顿估计，请试听":"根据上一题答题停顿结束定位，请试听"));
+            for(Cet4Pauses.Hit h:best)result.add(new Candidate(h.question,h.ms,0,h.question<0?"分区开头候选 · 根据音频停顿推定，请试听核对":h.groupStart?"材料首题 · 依据短停顿估计，请试听":"根据上一题答题停顿结束定位，请试听"));
             p.update("停顿检测完成",100);return result;
         }finally{pcm.delete();}
     }
@@ -129,6 +129,20 @@ final class OfflineWhisper {
             // Discard phrases truncated by an internal chunk boundary.
             if(m.end()==text.length()&&length>=29000)continue;
             out.add(new Candidate(q,offset+t,score,text.substring(m.start(),Math.min(text.length(),m.end()+60)).trim()));
+        }
+        Matcher sections=Pattern.compile("(?i)\\bsection\\s+([abc])\\b").matcher(text);
+        while(sections.find()){
+            // Only standalone heading-like phrases, not references in directions.
+            int start=sections.start(),end=sections.end();
+            String before=text.substring(0,start).trim();
+            if(!before.isEmpty()&&!before.endsWith(".")&&!before.endsWith("!")&&!before.endsWith("?"))continue;
+            String after=text.substring(end).trim();
+            if(!after.isEmpty()&&!after.startsWith(".")&&!after.startsWith(":")&&!after.startsWith("Directions"))continue;
+            int t=-1;float score=1;boolean valid=false;
+            for(int i=0;i<starts.size();i++)if(ends.get(i)>start&&starts.get(i)<end){
+                if(!valid){t=times.get(i);valid=true;}score=Math.min(score,conf.get(i));
+            }
+            if(valid&&t>=0&&t<length&&score>=0.45f)out.add(new Candidate(-1-(Character.toLowerCase(sections.group(1).charAt(0))-'a'),offset+t,score,"Whisper 识别："+sections.group()));
         }
         return out;
     }

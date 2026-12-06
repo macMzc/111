@@ -12,7 +12,10 @@ public class Cet4PausesTest {
       t+=60000;
     }
     ArrayList<Cet4Pauses.Hit> h=Cet4Pauses.identify(spans);
-    if(h.size()!=25||h.get(0).question!=1||h.get(24).question!=25)throw new AssertionError("CET4 group count");
+    long questions=h.stream().filter(x->x.question>0).count();
+    if(questions!=25||h.stream().noneMatch(x->x.question==-2)||h.stream().noneMatch(x->x.question==-3))throw new AssertionError("CET4 group count or sections");
+    List<Cet4Pauses.Span> intro=Arrays.asList(new Cet4Pauses.Span(10000,11000),new Cet4Pauses.Span(40540,41860),new Cet4Pauses.Span(42980,43840));
+    if(Cet4Pauses.sectionA(intro,126720)!=41860)throw new AssertionError("Section A isolated heading candidate");
     spans.remove(spans.size()-1);
     if(!Cet4Pauses.identify(spans).isEmpty())throw new AssertionError("Missing pause must not be guessed");
     byte[] frame=new byte[640];byte[] loud=new byte[640];Arrays.fill(loud,(byte)20);

@@ -49,7 +49,14 @@ final class Cet4Pauses {
             else{if(n<3||n>4)return new ArrayList<>();passages+=n;}
         }
         if(news!=7||passages!=10)return new ArrayList<>();
-        ArrayList<Hit> result=new ArrayList<>();int q=0;
+        ArrayList<Hit> result=new ArrayList<>();
+        // A heading is often an isolated short utterance after the general directions.
+        // The shape is acoustic evidence only, not confirmation of the words.
+        int a=sectionA(spans, longGaps.get(0).start);
+        if(a>=0)result.add(new Hit(-1,a,false));
+        result.add(new Hit(-2,longGaps.get(6).end,false));
+        result.add(new Hit(-3,longGaps.get(14).end,false));
+        int q=0;
         for(ArrayList<Span> group:groups){
             for(int j=0;j<group.size();j++){
                 q++;Span answer=group.get(j);
@@ -66,6 +73,21 @@ final class Cet4Pauses {
                 }
             }
         }
+        result.sort(Comparator.comparingInt(h->h.ms));
         return result;
+    }
+    static int sectionA(List<Span> spans,int firstAnswer){
+        ArrayList<Span> strong=new ArrayList<>();
+        for(Span s:spans)if(s.length()>=650 && s.end<firstAnswer)strong.add(s);
+        int best=-1;
+        for(int i=1;i+1<strong.size();i++){
+            Span prev=strong.get(i-1), before=strong.get(i), after=strong.get(i+1);
+            int voice=after.start-before.end;
+            if(before.end<15000 || before.end>firstAnswer-15000)continue;
+            if(before.length()<950||voice<350||voice>2200||before.start-prev.end<10000)continue;
+            if(best!=-1)return -1; // ambiguous headings must be marked manually
+            best=before.end;
+        }
+        return best;
     }
 }
