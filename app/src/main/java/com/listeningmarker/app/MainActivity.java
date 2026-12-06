@@ -18,6 +18,7 @@ import java.util.*;
 
 public class MainActivity extends Activity {
     private final int BG=0xfff3f5f3, WHITE=0xffffffff, INK=0xff18332f, MUTED=0xff64746e, GREEN=0xff275b57, PALE=0xffe1ece6, GOLD=0xffb87822;
+    private OfflineWhisper offlineJob; private boolean offlineBusy=false; private android.net.Uri modelImportUri;
     private final ArrayList<Track> tracks=new ArrayList<>();
     private final Handler handler=new Handler(Looper.getMainLooper());
     private Track current; private MediaPlayer player; private boolean ready=false, dragging=false, importing=false; private float speed=1f;
@@ -47,12 +48,56 @@ public class MainActivity extends Activity {
         LinearLayout times=row();elapsed=text("00:00",13,MUTED,false);total=text("00:00",13,MUTED,false);times.addView(elapsed,new LinearLayout.LayoutParams(0,-2,1));times.addView(total);card.addView(times);space(card,12);
         LinearLayout controls=row();fill(controls,button("上一题",GREEN,PALE,()->step(-1)),1);play=button("▶ 播放",WHITE,GREEN,this::toggle);fill(controls,play,2);fill(controls,button("下一题",GREEN,PALE,()->step(1)),1);card.addView(controls);space(card,8);
         LinearLayout extras=row();fill(extras,button("−5 秒",GREEN,PALE,()->jump(pos()-5000)),1);speedButton=button("1.0×",GREEN,PALE,this::chooseSpeed);fill(extras,speedButton,1);fill(extras,button("＋5 秒",GREEN,PALE,()->jump(pos()+5000)),1);card.addView(extras);space(card,12);
-        addButton=button("＋ 标记当前为第 1 题",WHITE,GREEN,this::addMark);card.addView(addButton,new LinearLayout.LayoutParams(-1,dp(55)));space(card,8);card.addView(button("AI 分题 · 导入识别结果",GREEN,PALE,this::aiMarkers));root.addView(card);space(root,16);
+        addButton=button("＋ 标记当前为第 1 题",WHITE,GREEN,this::addMark);card.addView(addButton,new LinearLayout.LayoutParams(-1,dp(55)));space(card,8);card.addView(button("✨ 离线自动识别题号",WHITE,GREEN,this::offlineMenu));space(card,8);card.addView(button("手动导入 AI 识别结果",GREEN,PALE,this::aiMarkers));root.addView(card);space(root,16);
         LinearLayout markers=panel();LinearLayout heading=row();heading.addView(text("题号目录",19,INK,true),new LinearLayout.LayoutParams(0,-2,1));count=text("0 个标记",12,MUTED,false);heading.addView(count);markers.addView(heading);space(markers,8);markRows=column();markers.addView(markRows);root.addView(markers);space(root,12);root.addView(text("点击题号直接跳转，长按或点击 ⋯ 修改标记。所有音频和题号保存在本机。",12,MUTED,false));renderMarks();}
+    private void offlineMenu(){
+        if(offlineBusy){toast("已有离线任务正在运行");return;}
+        try{
+            if(!OfflineWhisper.hasModel(this)){
+                new AlertDialog.Builder(this).setTitle("首次准备英语识别模型")
+                    .setMessage("Whisper Base English 量化模型约 60 MB。只下载模型，音频始终留在本机。下载一次后可完全离线使用。\n若下载失败，可手动下载 ggml-base.en-q5_1.bin 后选择导入。")
+                    .setPositiveButton("下载模型",(d,w)->prepareModel(null))
+                    .setNeutralButton("导入模型文件",(d,w)->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,43);})
+                    .setNegativeButton("取消",null).show();return;
+            }
+            if(!ready||current==null){toast("请先导入音频");return;}
+            new AlertDialog.Builder(this).setTitle("离线识别题号")
+                .setMessage("使用手机 CPU 识别当前音频，长音频可能耗时并发热。请保持 App 在前台。\n仅提取明确的 Question + 题号，范围提示不算独立题。结果可能漏题或有时间偏差，需要试听核对。")
+                .setPositiveButton("开始识别",(d,w)->startOffline()).setNegativeButton("取消",null).show();
+        }catch(Throwable e){toast("离线识别组件无法加载："+e.getClass().getSimpleName());}
+    }
+    private ProgressDialog offlineProgress(String title,OfflineWhisper job){
+        ProgressDialog d=new ProgressDialog(this);d.setTitle(title);d.setMessage("正在准备");d.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);d.setMax(100);d.setCancelable(false);d.setButton(DialogInterface.BUTTON_NEGATIVE,"取消",(a,b)->job.requestCancel());d.show();
+        d.getButton(DialogInterface.BUTTON_NEGATIVE).setOnClickListener(v->{job.requestCancel();d.getButton(DialogInterface.BUTTON_NEGATIVE).setEnabled(false);d.setMessage("正在停止…");});return d;
+    }
+    private void prepareModel(Uri uri){
+        if(offlineBusy)return;
+        try{
+            OfflineWhisper job=new OfflineWhisper(this);offlineJob=job;offlineBusy=true;ProgressDialog d=offlineProgress("准备 Whisper 模型",job);
+            new Thread(()->{String error=null;try{OfflineWhisper.Progress p=(phase,n)->runOnUiThread(()->{if(d.isShowing()){d.setMessage(phase);d.setProgress(n);}});if(uri==null)job.download(p);else try(InputStream in=getContentResolver().openInputStream(uri)){if(in==null)throw new IOException("无法读取模型");job.importModel(in,p);}}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
+                final String msg=error;runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;d.dismiss();if(msg==null){new AlertDialog.Builder(this).setTitle("模型已准备好").setMessage("以后无需联网。现在可以自动识别音频题号。").setPositiveButton("继续",(a,b)->offlineMenu()).setNegativeButton("关闭",null).show();}else new AlertDialog.Builder(this).setTitle("模型准备未完成").setMessage(msg+"\n可重试或手动下载指定模型：\nhttps://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin").setPositiveButton("关闭",null).show();});}).start();
+        }catch(Throwable e){offlineBusy=false;offlineJob=null;toast("无法启动模型准备");}
+    }
+    private void startOffline(){
+        if(offlineBusy||current==null||!ready)return;
+        final Track target=current;final int max=duration;
+        if(playing())toggle();
+        OfflineWhisper job=new OfflineWhisper(this);offlineJob=job;offlineBusy=true;getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);ProgressDialog d=offlineProgress("离线识别题号",job);
+        new Thread(()->{ArrayList<OfflineWhisper.Candidate> results=null;String error=null;
+            try{results=job.recognize(new File(getFilesDir(),target.id+".audio"),(phase,n)->runOnUiThread(()->{if(d.isShowing()){d.setMessage(phase);d.setProgress(n);}}));}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
+            final ArrayList<OfflineWhisper.Candidate> list=results;final String msg=error;
+            runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);d.dismiss();
+                if(msg!=null){new AlertDialog.Builder(this).setTitle("识别未完成").setMessage(msg).setPositiveButton("关闭",null).show();return;}
+                if(current!=target||!ready)return;ArrayList<Mark> incoming=new ArrayList<>();StringBuilder preview=new StringBuilder();HashSet<Integer> usedTimes=new HashSet<>();
+                if(list!=null)for(OfflineWhisper.Candidate c:list){if(c.ms>=max||!usedTimes.add(c.ms))continue;incoming.add(new Mark(c.ms,"第 "+c.question+" 题"));preview.append("第 ").append(c.question).append(" 题  ").append(time(c.ms)).append("\n").append(c.evidence).append("\n\n");}
+                if(incoming.isEmpty()){new AlertDialog.Builder(this).setTitle("未找到可靠题号").setMessage("模型未识别到足够可靠的 Question + 题号。没有生成猜测标记。可以手动标记。").setPositiveButton("关闭",null).show();return;}
+                new AlertDialog.Builder(this).setTitle("识别到 "+incoming.size()+" 个候选题号").setMessage(preview+"\n时间为模型估计值，可能漏题。合并会保留已有标记。").setPositiveButton("合并标记",(a,b)->applyAI(target,incoming,false)).setNegativeButton("取消",null).show();
+            });}).start();
+    }
     private String aiPrompt(){return "请分析我上传的英语听力音频（文件名："+current.name+"，时长："+time(duration)+"）。只根据实际可读取的音频或带时间戳的转录识别题号。记录每个明确读出的题号及其播报起始时间；若多题共用材料，单独记录各题问题的起始时间，不要把 Questions 8 to 11 等范围提示误当成四个独立题号。不要凭常见考试结构编造时间；无法确定的题省略。若无法读取音频，请明确告诉我，不要猜测。请只返回 JSON 数组，格式为 [{\"question\":1,\"time_ms\":35000},{\"question\":2,\"time_ms\":108000}]。示例数字仅示范格式，不是真实识别结果。";}
     private void aiMarkers(){
         if(!ready||current==null){toast("请先导入音频");return;}
-        new AlertDialog.Builder(this).setTitle("AI 分题").setMessage("1. 复制识别指令。\n2. 在支持音频识别的 AI 中上传原音频并发送指令。\n3. 复制返回的 JSON，在此导入。\n\n本 App 不自动上传音频，也不包含语音识别服务。识别结果需核对。")
+        new AlertDialog.Builder(this).setTitle("AI 分题").setMessage("1. 复制识别指令。\n2. 在支持音频识别的 AI 中上传原音频并发送指令。\n3. 复制返回的 JSON，在此导入。\n\n此入口用于外部 AI；本机离线识别请使用单独的自动识别按钮。识别结果需核对。")
             .setPositiveButton("粘贴识别结果",(d,w)->pasteMarkers())
             .setNeutralButton("复制识别指令",(d,w)->{android.content.ClipboardManager c=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);c.setPrimaryClip(ClipData.newPlainText("AI 分题指令",aiPrompt()));toast("指令已复制，请上传原音频");})
             .setNegativeButton("取消",null).show();
@@ -83,9 +128,9 @@ public class MainActivity extends Activity {
     private void applyAI(Track target,ArrayList<Mark> incoming,boolean replace){
         if(target!=current||!ready){toast("音频已切换，未导入");return;}if(replace)target.marks.clear();int added=0;for(Mark m:incoming){boolean exists=false;for(Mark old:target.marks)if(old.label.equals(m.label)||old.ms==m.ms){exists=true;break;}if(!exists){target.marks.add(m);added++;}}sort();save();renderMarks();refreshPosition();toast("已导入 "+added+" 个标记"+(added<incoming.size()?"，已跳过冲突":""));
     }
-    private void importAudio(){if(importing){toast("正在导入音频");return;}Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("audio/*");try{startActivityForResult(i,42);}catch(Exception e){toast("无法打开文件选择器");}}
-    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req!=42||result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();String name="未命名音频";try(Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst()&&c.getString(0)!=null)name=c.getString(0);}catch(Exception ignored){}final String n=name,id=UUID.randomUUID().toString();importing=true;toast("正在复制音频到本机…");new Thread(()->{File out=new File(getFilesDir(),id+".audio");try(InputStream in=getContentResolver().openInputStream(uri);OutputStream o=new FileOutputStream(out)){if(in==null)throw new IOException();byte[] buf=new byte[65536];int k;while((k=in.read(buf))!=-1)o.write(buf,0,k);if(out.length()==0)throw new IOException();runOnUiThread(()->{importing=false;if(isFinishing()||isDestroyed())return;Track t=new Track(id,n);tracks.add(t);openTrack(t);save();toast("导入成功");});}catch(Exception e){out.delete();runOnUiThread(()->{importing=false;toast("导入失败：请检查文件和存储空间");});}}).start();}
-    private void showLibrary(){if(tracks.isEmpty()){new AlertDialog.Builder(this).setTitle("音频库").setMessage("还没有音频。导入 MP3、M4A、WAV 等本地文件后即可标记题号。").setPositiveButton("导入",(d,w)->importAudio()).setNegativeButton("取消",null).show();return;}String[] names=new String[tracks.size()];for(int i=0;i<names.length;i++){Track t=tracks.get(i);names[i]=(t==current?"● ":"")+t.name+"  ·  "+t.marks.size()+" 题";}new AlertDialog.Builder(this).setTitle("音频库").setItems(names,(d,w)->openTrack(tracks.get(w))).setNeutralButton("管理音频",(d,w)->manageLibrary()).setPositiveButton("导入",(d,w)->importAudio()).show();}
+    private void importAudio(){if(offlineBusy){toast("请先结束离线识别");return;}if(importing){toast("正在导入音频");return;}Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("audio/*");try{startActivityForResult(i,42);}catch(Exception e){toast("无法打开文件选择器");}}
+    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==43){if(result==RESULT_OK&&data!=null&&data.getData()!=null)prepareModel(data.getData());return;}if(req!=42||result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();String name="未命名音频";try(Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst()&&c.getString(0)!=null)name=c.getString(0);}catch(Exception ignored){}final String n=name,id=UUID.randomUUID().toString();importing=true;toast("正在复制音频到本机…");new Thread(()->{File out=new File(getFilesDir(),id+".audio");try(InputStream in=getContentResolver().openInputStream(uri);OutputStream o=new FileOutputStream(out)){if(in==null)throw new IOException();byte[] buf=new byte[65536];int k;while((k=in.read(buf))!=-1)o.write(buf,0,k);if(out.length()==0)throw new IOException();runOnUiThread(()->{importing=false;if(isFinishing()||isDestroyed())return;Track t=new Track(id,n);tracks.add(t);openTrack(t);save();toast("导入成功");});}catch(Exception e){out.delete();runOnUiThread(()->{importing=false;toast("导入失败：请检查文件和存储空间");});}}).start();}
+    private void showLibrary(){if(offlineBusy){toast("请先结束离线识别");return;}if(tracks.isEmpty()){new AlertDialog.Builder(this).setTitle("音频库").setMessage("还没有音频。导入 MP3、M4A、WAV 等本地文件后即可标记题号。").setPositiveButton("导入",(d,w)->importAudio()).setNegativeButton("取消",null).show();return;}String[] names=new String[tracks.size()];for(int i=0;i<names.length;i++){Track t=tracks.get(i);names[i]=(t==current?"● ":"")+t.name+"  ·  "+t.marks.size()+" 题";}new AlertDialog.Builder(this).setTitle("音频库").setItems(names,(d,w)->openTrack(tracks.get(w))).setNeutralButton("管理音频",(d,w)->manageLibrary()).setPositiveButton("导入",(d,w)->importAudio()).show();}
     private void manageLibrary(){String[] names=new String[tracks.size()];for(int i=0;i<names.length;i++)names[i]=tracks.get(i).name;new AlertDialog.Builder(this).setTitle("选择要管理的音频").setItems(names,(d,w)->{Track t=tracks.get(w);new AlertDialog.Builder(this).setTitle(t.name).setItems(new String[]{"重命名","删除音频及其标记"},(a,b)->{if(b==0){EditText e=new EditText(this);e.setText(t.name);new AlertDialog.Builder(this).setTitle("重命名").setView(e).setPositiveButton("保存",(x,y)->{String s=e.getText().toString().trim();if(!s.isEmpty()){t.name=s;save();if(t==current)filename.setText(s);}}).setNegativeButton("取消",null).show();}else new AlertDialog.Builder(this).setTitle("确认删除？").setMessage("将删除本机副本与题号标记，原始音频文件不受影响。").setPositiveButton("删除",(x,y)->deleteTrack(t)).setNegativeButton("取消",null).show();}).show();}).setNegativeButton("取消",null).show();}
     private void deleteTrack(Track t){if(t==current){release();current=null;selected="";duration=0;filename.setText("尚未导入音频");}tracks.remove(t);new File(getFilesDir(),t.id+".audio").delete();if(current==null&&!tracks.isEmpty())openTrack(tracks.get(0));save();renderMarks();refreshPosition();}
     private void openTrack(Track t){if(current!=null){current.pos=pos();save();}release();current=t;selected=t.id;duration=0;filename.setText(t.name);question.setText("正在加载…");renderMarks();save();try{MediaPlayer m=new MediaPlayer();player=m;m.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());try(FileInputStream f=new FileInputStream(new File(getFilesDir(),t.id+".audio"))){m.setDataSource(f.getFD());}m.setOnPreparedListener(p->{if(player!=p)return;ready=true;duration=p.getDuration();seek.setEnabled(true);jump(t.pos);renderMarks();refreshPosition();});m.setOnCompletionListener(p->{if(player==p){current.pos=duration;save();refreshPosition();}});m.setOnErrorListener((p,a,b)->{if(player==p){release();question.setText("无法播放此音频");toast("音频格式不受支持或文件已损坏");}return true;});m.prepareAsync();}catch(Exception e){release();question.setText("无法打开音频");toast("无法读取音频");}}
@@ -110,5 +155,5 @@ public class MainActivity extends Activity {
     private void save(){try{JSONArray a=new JSONArray();for(Track t:tracks){JSONObject o=new JSONObject();o.put("id",t.id);o.put("name",t.name);o.put("pos",t.pos);JSONArray ms=new JSONArray();for(Mark m:t.marks){JSONObject j=new JSONObject();j.put("ms",m.ms);j.put("label",m.label);ms.put(j);}o.put("marks",ms);a.put(o);}getSharedPreferences("library",MODE_PRIVATE).edit().putString("tracks",a.toString()).putString("selected",selected).apply();}catch(Exception ignored){}}
     private void load(){try{android.content.SharedPreferences p=getSharedPreferences("library",MODE_PRIVATE);selected=p.getString("selected","");JSONArray a=new JSONArray(p.getString("tracks","[]"));for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);Track t=new Track(o.getString("id"),o.getString("name"));if(!new File(getFilesDir(),t.id+".audio").isFile())continue;t.pos=o.optInt("pos",0);JSONArray ms=o.optJSONArray("marks");if(ms!=null)for(int j=0;j<ms.length();j++){JSONObject m=ms.getJSONObject(j);t.marks.add(new Mark(m.getInt("ms"),m.getString("label")));}t.marks.sort(Comparator.comparingInt(m->m.ms));tracks.add(t);}}catch(Exception ignored){}}
     @Override protected void onPause(){super.onPause();if(current!=null&&ready){try{if(playing())player.pause();}catch(Exception ignored){}current.pos=pos();save();}}
-    @Override protected void onDestroy(){handler.removeCallbacks(tick);release();super.onDestroy();}
+    @Override protected void onDestroy(){if(offlineJob!=null)offlineJob.requestCancel();handler.removeCallbacks(tick);release();super.onDestroy();}
 }

@@ -1,0 +1,150 @@
+package com.listeningmarker.app;
+
+import android.content.Context;
+import android.media.*;
+import java.io.*;
+import java.net.*;
+import java.nio.*;
+import java.security.MessageDigest;
+import java.util.*;
+import java.util.regex.*;
+import javax.net.ssl.HttpsURLConnection;
+
+final class OfflineWhisper {
+    static final String MODEL="ggml-base.en-q5_1.bin";
+    private static final String MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"+MODEL;
+    private static final String SHA="4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f";
+    private static final long MAX_MODEL=65_000_000L;
+    private static final int RATE=16000, WINDOW=30*RATE, STEP=26*RATE;
+    private static final String[] WORDS={"one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen","twenty","twenty one","twenty two","twenty three","twenty four","twenty five","twenty six","twenty seven","twenty eight","twenty nine","thirty"};
+    private static final String NUM="(?:[1-9][0-9]?|twenty[ -](?:one|two|three|four|five|six|seven|eight|nine)|thirty|twenty|nineteen|eighteen|seventeen|sixteen|fifteen|fourteen|thirteen|twelve|eleven|ten|nine|eight|seven|six|five|four|three|two|one)";
+    private static final Pattern QUESTION=Pattern.compile("(?i)\\bquestion\\s+(?:number\\s+)?("+NUM+")\\b");
+    private static final Pattern RANGE=Pattern.compile("(?i)^\\s*(?:(?:to|through|and|until)\\s+|[-–]\\s*)"+NUM+"\\b");
+    static { System.loadLibrary("listening_whisper"); }
+    private static native long open(String path)throws IOException;
+    private static native String[] infer(long engine,short[] pcm,int threads)throws IOException;
+    private static native void cancel(long engine);
+    private static native void close(long engine);
+    interface Progress {void update(String phase,int percent);}
+    static class Candidate {final int question,ms;final float score;final String evidence;Candidate(int q,int t,float s,String e){question=q;ms=t;score=s;evidence=e;}}
+    private final Context context;
+    private volatile boolean stopped;
+    private long engine=0;
+    OfflineWhisper(Context c){context=c.getApplicationContext();}
+    synchronized void requestCancel(){stopped=true;if(engine!=0)cancel(engine);}
+    private void check()throws IOException{if(stopped)throw new IOException("已取消");}
+    static File modelFile(Context c){return new File(c.getFilesDir(),MODEL);}
+    static boolean hasModel(Context c){File f=modelFile(c);return f.isFile()&&f.length()>50_000_000L&&f.length()<MAX_MODEL;}
+    void download(Progress progress)throws Exception {
+        File dest=modelFile(context),tmp=new File(context.getFilesDir(),MODEL+".part");tmp.delete();
+        HttpsURLConnection con=null;
+        try {
+            URL url=new URL(MODEL_URL);
+            for(int i=0;i<6;i++){
+                check();if(!"https".equalsIgnoreCase(url.getProtocol()))throw new IOException("非 HTTPS 下载地址");
+                con=(HttpsURLConnection)url.openConnection();con.setConnectTimeout(15000);con.setReadTimeout(20000);con.setInstanceFollowRedirects(false);
+                int status=con.getResponseCode();
+                if(status>=300&&status<400){String next=con.getHeaderField("Location");con.disconnect();con=null;if(next==null)throw new IOException("模型下载重定向失败");url=new URL(url,next);continue;}
+                if(status!=200)throw new IOException("模型服务器 HTTP "+status);
+                long expected=con.getContentLengthLong();
+                try(InputStream in=con.getInputStream()){copyModel(in,tmp,expected,progress);}
+                if(!tmp.renameTo(dest))throw new IOException("模型保存失败");return;
+            }
+            throw new IOException("模型服务器重定向过多");
+        }finally{if(con!=null)con.disconnect();tmp.delete();}
+    }
+    void importModel(InputStream in,Progress progress)throws Exception{
+        File dest=modelFile(context),tmp=new File(context.getFilesDir(),MODEL+".part");tmp.delete();
+        try{copyModel(in,tmp,-1,progress);if(!tmp.renameTo(dest))throw new IOException("模型保存失败");}finally{tmp.delete();}
+    }
+    private void copyModel(InputStream in,File tmp,long expected,Progress p)throws Exception{
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");long total=0;byte[] b=new byte[65536];
+        try(OutputStream out=new BufferedOutputStream(new FileOutputStream(tmp))){int n;while((n=in.read(b))!=-1){check();total+=n;if(total>MAX_MODEL)throw new IOException("文件不是所需的 Base English 模型");out.write(b,0,n);digest.update(b,0,n);p.update("校验并保存模型", (int)Math.min(99,total*100/Math.max(1,expected>0?expected:60_000_000L)));}}
+        StringBuilder hash=new StringBuilder();for(byte x:digest.digest())hash.append(String.format(Locale.US,"%02x",x&255));
+        if(!SHA.equals(hash.toString()))throw new IOException("模型 SHA-256 不匹配，请重新下载指定模型");
+        check();p.update("模型准备完成",100);
+    }
+    ArrayList<Candidate> recognize(File audio,Progress p)throws Exception{
+        if(!hasModel(context))throw new IOException("请先准备模型");check();
+        File pcm=File.createTempFile("whisper-",".pcm",context.getCacheDir());
+        TreeMap<Integer,ArrayList<Candidate>> found=new TreeMap<>();
+        try{
+            p.update("解码音频到 16 kHz 单声道",0);decode(audio,pcm,p);check();
+            p.update("加载 Whisper 模型",0);
+            synchronized(this){check();engine=open(modelFile(context).getAbsolutePath());}
+            long samples=pcm.length()/2;
+            try(RandomAccessFile in=new RandomAccessFile(pcm,"r")){
+                for(long offset=0;offset<samples;offset+=STEP){
+                    check();int n=(int)Math.min(WINDOW,samples-offset);if(n<RATE/4)break;
+                    in.seek(offset*2);byte[] raw=new byte[n*2];in.readFully(raw);short[] block=new short[n];ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(block);
+                    p.update("离线识别 "+(offset/RATE/60)+" 分 "+(offset/RATE%60)+" 秒",(int)(offset*100/samples));
+                    String[] tokens=infer(engine,block,Math.max(1,Runtime.getRuntime().availableProcessors()-2));check();
+                    for(Candidate c:extract(tokens,(int)(offset*1000/RATE),n*1000L/RATE)){
+                        if(c.ms<0||c.ms>=samples*1000/RATE)continue;
+                        ArrayList<Candidate> group=found.computeIfAbsent(c.question,k->new ArrayList<>());
+                        boolean duplicate=false;for(int i=0;i<group.size();i++){Candidate old=group.get(i);if(Math.abs(c.ms-old.ms)<5000){if(c.score>old.score)group.set(i,c);duplicate=true;break;}}
+                        if(!duplicate)group.add(c);
+                    }
+                    if(offset+n>=samples)break;
+                }
+            }
+            ArrayList<Candidate> result=new ArrayList<>();
+            // Conflicting occurrences far apart are omitted rather than guessing.
+            for(ArrayList<Candidate> g:found.values())if(g.size()==1)result.add(g.get(0));
+            result.sort(Comparator.comparingInt(c->c.ms));p.update("识别完成，准备预览",100);return result;
+        }finally{synchronized(this){if(engine!=0){close(engine);engine=0;}}pcm.delete();}
+    }
+    static ArrayList<Candidate> extract(String[] tokens,int offset,long length){
+        StringBuilder all=new StringBuilder();ArrayList<Integer> starts=new ArrayList<>(),ends=new ArrayList<>(),times=new ArrayList<>();ArrayList<Float> conf=new ArrayList<>();
+        for(String row:tokens){String[] a=row.split("\t",3);if(a.length<3)continue;try{starts.add(all.length());all.append(a[2]);ends.add(all.length());times.add(Integer.parseInt(a[0]));conf.add(Float.parseFloat(a[1]));}catch(Exception ignored){}}
+        String text=all.toString();Matcher m=QUESTION.matcher(text);ArrayList<Candidate> out=new ArrayList<>();
+        while(m.find()){
+            if(RANGE.matcher(text.substring(m.end())).find())continue;
+            String number=m.group(1).toLowerCase(Locale.US).replace('-',' ');int q=0;
+            try{q=Integer.parseInt(number);}catch(NumberFormatException ignored){for(int i=0;i<WORDS.length;i++)if(WORDS[i].equals(number)){q=i+1;break;}}
+            if(q<1||q>99)continue;
+            int t=-1;float score=1;boolean valid=false;for(int i=0;i<starts.size();i++)if(ends.get(i)>m.start()&&starts.get(i)<m.end()){
+                if(!valid){t=times.get(i);valid=true;}score=Math.min(score,conf.get(i));
+            }
+            if(!valid||t<0||t>=length||score<0.45f)continue;
+            // Discard phrases truncated by an internal chunk boundary.
+            if(m.end()==text.length()&&length>=29000)continue;
+            out.add(new Candidate(q,offset+t,score,text.substring(m.start(),Math.min(text.length(),m.end()+60)).trim()));
+        }
+        return out;
+    }
+    private void decode(File source,File target,Progress p)throws Exception{
+        MediaExtractor ex=new MediaExtractor();MediaCodec codec=null;
+        try(OutputStream out=new BufferedOutputStream(new FileOutputStream(target))){
+            ex.setDataSource(source.getAbsolutePath());MediaFormat fmt=null;
+            for(int i=0;i<ex.getTrackCount();i++){MediaFormat f=ex.getTrackFormat(i);String type=f.getString(MediaFormat.KEY_MIME);if(type!=null&&type.startsWith("audio/")){fmt=f;ex.selectTrack(i);break;}}
+            if(fmt==null)throw new IOException("没有可解码的音轨");
+            long dur=fmt.containsKey(MediaFormat.KEY_DURATION)?fmt.getLong(MediaFormat.KEY_DURATION):0;
+            int rate=fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE),channels=fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT),encoding=AudioFormat.ENCODING_PCM_16BIT;
+            codec=MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME));codec.configure(fmt,null,null,0);codec.start();
+            MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();boolean endIn=false,endOut=false;Resampler resample=new Resampler(out,rate);
+            long lastProgress=0,lastOutput=android.os.SystemClock.elapsedRealtime();
+            while(!endOut){check();if(!endIn){int i=codec.dequeueInputBuffer(10000);if(i>=0){ByteBuffer b=codec.getInputBuffer(i);if(b==null)throw new IOException("音频解码输入缓冲区异常");b.clear();int n=ex.readSampleData(b,0);if(n<0){codec.queueInputBuffer(i,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);endIn=true;}else{codec.queueInputBuffer(i,0,n,ex.getSampleTime(),0);ex.advance();}}}
+                int o=codec.dequeueOutputBuffer(info,10000);
+                if(o==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){MediaFormat f=codec.getOutputFormat();rate=f.getInteger(MediaFormat.KEY_SAMPLE_RATE);channels=f.getInteger(MediaFormat.KEY_CHANNEL_COUNT);encoding=f.containsKey(MediaFormat.KEY_PCM_ENCODING)?f.getInteger(MediaFormat.KEY_PCM_ENCODING):AudioFormat.ENCODING_PCM_16BIT;resample.setRate(rate);lastOutput=android.os.SystemClock.elapsedRealtime();}
+                else if(o>=0){lastOutput=android.os.SystemClock.elapsedRealtime();ByteBuffer b=codec.getOutputBuffer(o);
+                    if(b!=null&&info.size>0){b.position(info.offset);b.limit(info.offset+info.size);b.order(ByteOrder.LITTLE_ENDIAN);int bytes=encoding==AudioFormat.ENCODING_PCM_FLOAT?4:2;if(encoding!=AudioFormat.ENCODING_PCM_FLOAT&&encoding!=AudioFormat.ENCODING_PCM_16BIT)throw new IOException("不支持的 PCM 编码");
+                        while(b.remaining()>=channels*bytes){float sum=0;for(int ch=0;ch<channels;ch++)sum+=bytes==4?b.getFloat():b.getShort()/32768f;resample.add(sum/channels);}
+                    }
+                    endOut=(info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;codec.releaseOutputBuffer(o,false);
+                    if(dur>0&&android.os.SystemClock.elapsedRealtime()-lastProgress>250){lastProgress=android.os.SystemClock.elapsedRealtime();p.update("解码音频",(int)Math.min(99,Math.max(0,info.presentationTimeUs*100/dur)));}
+                }else if(android.os.SystemClock.elapsedRealtime()-lastOutput>30000)throw new IOException("音频解码超时");
+            }
+            if(resample.count==0)throw new IOException("音频没有有效数据");
+        }finally{if(codec!=null){try{codec.stop();}catch(Exception ignored){}codec.release();}ex.release();}
+    }
+    private static class Resampler {
+        final OutputStream out;int rate;double phase=0,sum=0;int n=0;long count=0;
+        Resampler(OutputStream o,int r){out=o;rate=r;}
+        void setRate(int r){if(r<=0)throw new IllegalArgumentException("采样率无效");if(r!=rate){phase=0;sum=0;n=0;rate=r;}}
+        void add(float sample)throws IOException{
+            if(!Float.isFinite(sample))sample=0;sum+=sample;n++;phase+=RATE;
+            while(phase>=rate){float avg=n>0?(float)(sum/n):sample;int s=Math.max(-32768,Math.min(32767,Math.round(avg*32768f)));out.write(s&255);out.write((s>>8)&255);count++;phase-=rate;sum=0;n=0;}
+        }
+    }
+}

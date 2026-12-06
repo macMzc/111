@@ -3,3 +3,6 @@
 local.properties
 **/build/
 *.iml
+
+third_party/
+**/.cxx/

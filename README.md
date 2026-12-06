@@ -11,3 +11,10 @@ Android 8.0+ 听力音频播放器。导入本地音频，手动标记题号，�
 [{"question":1,"time_ms":35000},{"question":2,"time_ms":68000}]
 ```
 识别结果需核对，不可凭常见考试结构猜测时间。
+
+## V2.0 离线分题（ARM64 Android）
+- 基于 whisper.cpp v1.7.6、Whisper Base English Q5_1（约 60 MB），首次在 App 内下载或导入指定模型，校验 SHA-256。之后无需联网，不上传音频。
+- Android MediaCodec 解码 MP3 等音频，在本机 CPU 上重采样、分段识别并用 token 时间戳提取明确的 Question + 题号。排除范围提示及有冲突的重复题号，预览后合并。时间为估计值，需试听核对。
+- V2.0 使用独立 applicationId，避免 GitHub 临时 debug 签名和旧版本冲突；可与 V1.1 共存，旧音频需重新导入，不会自动迁移旧标记。
+- 仅 arm64-v8a；首次识别长音频可能耗时及发热。请在前台运行。
+- 本地编译：先将 https://github.com/ggml-org/whisper.cpp 的 v1.7.6 克隆到 third_party/whisper.cpp，使用 NDK 27.2.12479018 和 CMake 3.22.1。
