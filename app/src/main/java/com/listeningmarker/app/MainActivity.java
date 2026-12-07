@@ -18,7 +18,7 @@ import java.util.*;
 
 public class MainActivity extends Activity {
     private final int BG=0xfff3f5f3, WHITE=0xffffffff, INK=0xff18332f, MUTED=0xff64746e, GREEN=0xff275b57, PALE=0xffe1ece6, GOLD=0xffb87822;
-    private TextView currentCaption,nextCaption;private boolean captionModelSmall=false;private String pendingCaptionTrack="";
+    private TextView currentCaption,nextCaption;private int captionQuality=2;private String pendingCaptionTrack="";
     private OfflineWhisper offlineJob; private boolean offlineBusy=false; private android.net.Uri modelImportUri;
     private final ArrayList<Track> tracks=new ArrayList<>();
     private final Handler handler=new Handler(Looper.getMainLooper());
@@ -62,33 +62,70 @@ public class MainActivity extends Activity {
     private void captionMenu(){
         if(offlineBusy){toast("已有离线任务运行");return;}
         if(!ready||current==null){toast("请先导入音频");return;}
-        new AlertDialog.Builder(this).setTitle("英文字幕").setItems(new String[]{"离线生成 · Base English（约60 MB，较快）","离线生成 · Small English（约190 MB，通常更准）","导入已有 SRT 字幕","清除当前音频字幕"},(d,w)->{
-            if(w<2){captionModelSmall=w==1;captionPrepare();}
-            else if(w==2){pendingCaptionTrack=current.id;Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,44);}
+        new AlertDialog.Builder(this).setTitle("英文字幕").setItems(new String[]{"高精度生成/重新扫描 · Medium English（539 MB）","最高精度生成/重新扫描 · Large V3（1.08 GB，较慢）","快速生成 · Small English（约190 MB）","快速生成 · Base English（约60 MB）","扫描听力原文照片校对字幕","粘贴听力原文校对字幕","导入已有 SRT 字幕","清除当前音频字幕"},(d,w)->{
+            if(w<4){captionQuality=new int[]{2,3,1,0}[w];captionPrepare();}
+            else if(w==4){if(playback==null||playback.captionCount()==0){toast("请先生成或导入带时间戳字幕");return;}pendingCaptionTrack=current.id;Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("image/*");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);startActivityForResult(i,46);}
+            else if(w==5){if(playback==null||playback.captionCount()==0){toast("请先生成或导入带时间戳字幕");return;}referenceEditor(current.id,"");}
+            else if(w==6){pendingCaptionTrack=current.id;Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,44);}
             else new AlertDialog.Builder(this).setTitle("清除字幕？").setMessage("只清除字幕，音频和题号不受影响。").setPositiveButton("清除",(a,b)->{new android.util.AtomicFile(CaptionTimeline.file(this,current.id)).delete();if(playback!=null)playback.reloadCaptions();refreshPosition();}).setNegativeButton("取消",null).show();
         }).show();
     }
     private void captionPrepare(){
-        if(OfflineWhisper.hasModel(this,captionModelSmall)){startCaptionTranscription();return;}
-        String model=captionModelSmall?OfflineWhisper.SMALL_MODEL:OfflineWhisper.MODEL;
+        if(OfflineWhisper.hasModel(this,captionQuality)){startCaptionTranscription();return;}
+        String model=OfflineWhisper.name(captionQuality);
         new AlertDialog.Builder(this).setTitle("首次准备字幕模型").setMessage("下载一次后离线生成字幕，不上传音频。模型文件："+model)
             .setPositiveButton("下载模型",(d,w)->prepareCaptionModel(null))
             .setNeutralButton("导入模型",(d,w)->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,45);}).setNegativeButton("取消",null).show();
     }
     private void prepareCaptionModel(Uri uri){
-        if(offlineBusy)return;final boolean small=captionModelSmall;
+        if(offlineBusy)return;final int quality=captionQuality;
         try{
-            OfflineWhisper job=new OfflineWhisper(this,small);offlineJob=job;offlineBusy=true;ProgressDialog d=offlineProgress("准备字幕模型",job);
+            OfflineWhisper job=new OfflineWhisper(this,quality);offlineJob=job;offlineBusy=true;ProgressDialog d=offlineProgress("准备字幕模型",job);
             new Thread(()->{String error=null;try{OfflineWhisper.Progress p=(phase,n)->runOnUiThread(()->{if(d.isShowing()){d.setMessage(phase);d.setProgress(n);}});if(uri==null)job.download(p);else try(InputStream in=getContentResolver().openInputStream(uri)){if(in==null)throw new IOException("无法读取模型");job.importModel(in,p);}}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
-                final String msg=error;runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;d.dismiss();if(msg==null)startCaptionTranscription();else new AlertDialog.Builder(this).setTitle("模型准备失败").setMessage(msg+"\n可手动下载后导入：\nhttps://huggingface.co/ggerganov/whisper.cpp/resolve/main/"+(small?OfflineWhisper.SMALL_MODEL:OfflineWhisper.MODEL)).setPositiveButton("关闭",null).show();});}).start();
+                final String msg=error;runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;d.dismiss();if(msg==null)startCaptionTranscription();else new AlertDialog.Builder(this).setTitle("模型准备失败").setMessage(msg+"\n可手动下载后导入：\nhttps://huggingface.co/ggerganov/whisper.cpp/resolve/main/"+OfflineWhisper.name(quality)).setPositiveButton("关闭",null).show();});}).start();
         }catch(Throwable e){offlineBusy=false;offlineJob=null;toast("无法启动模型准备");}
+    }
+    private void scanReference(Intent data){
+        final String target=pendingCaptionTrack;ArrayList<Uri> images=new ArrayList<>();
+        if(data.getClipData()!=null){for(int i=0;i<data.getClipData().getItemCount()&&i<20;i++)images.add(data.getClipData().getItemAt(i).getUri());}
+        else if(data.getData()!=null)images.add(data.getData());if(images.isEmpty())return;
+        ProgressDialog dialog=new ProgressDialog(this);dialog.setMessage("正在离线扫描英文原文照片…");dialog.setCancelable(false);dialog.show();offlineBusy=true;
+        new Thread(()->{StringBuilder result=new StringBuilder();String error=null;com.google.mlkit.vision.text.TextRecognizer recognizer=null;
+            try{recognizer=com.google.mlkit.vision.text.TextRecognition.getClient(com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS);
+                for(Uri uri:images){com.google.mlkit.vision.common.InputImage img=com.google.mlkit.vision.common.InputImage.fromFilePath(this,uri);
+                    com.google.mlkit.vision.text.Text text=com.google.android.gms.tasks.Tasks.await(recognizer.process(img),60,java.util.concurrent.TimeUnit.SECONDS);result.append(text.getText()).append("\n\n");}
+            }catch(Exception e){error=e.toString();}finally{if(recognizer!=null)recognizer.close();}
+            final String msg=error,ocr=result.toString();runOnUiThread(()->{offlineBusy=false;if(isFinishing()||isDestroyed())return;dialog.dismiss();if(msg!=null)toast("扫描失败："+msg);else referenceEditor(target,ocr);});
+        }).start();
+    }
+    private void referenceEditor(String target,String value){
+        if(current==null||!current.id.equals(target))return;
+        EditText input=new EditText(this);input.setText(value);input.setHint("粘贴英文听力原文，不要包含题目选项");input.setMinLines(5);input.setMaxLines(14);input.setGravity(Gravity.TOP);input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        new AlertDialog.Builder(this).setTitle("核对扫描原文").setMessage("请先检查 OCR 拼写、页序和原文是否对应此音频。只用有充分匹配依据的文字提出修正，不改变字幕时间戳。")
+            .setView(input).setPositiveButton("扫描比对",(d,w)->compareReference(target,input.getText().toString())).setNegativeButton("取消",null).show();
+    }
+    private void compareReference(String target,String reference){
+        if(offlineBusy||current==null||!current.id.equals(target))return;
+        CaptionTimeline old=CaptionTimeline.load(this,target);ArrayList<CaptionTimeline.Cue> cues=old.snapshot();
+        ArrayList<String> lines=new ArrayList<>();for(CaptionTimeline.Cue cue:cues)lines.add(cue.text);
+        if(reference.trim().isEmpty()||lines.isEmpty()){toast("需要原文及已有字幕");return;}
+        offlineBusy=true;ProgressDialog dialog=new ProgressDialog(this);dialog.setMessage("按原文顺序扫描字幕差异…");dialog.setCancelable(false);dialog.show();
+        new Thread(()->{ArrayList<ReferenceMatch.Proposal> result=null;String error=null;try{result=ReferenceMatch.compare(lines,reference);}catch(Exception e){error=e.toString();}
+            final ArrayList<ReferenceMatch.Proposal> proposals=result;final String msg=error;
+            runOnUiThread(()->{offlineBusy=false;if(isFinishing()||isDestroyed())return;dialog.dismiss();if(msg!=null){toast(msg);return;}if(current==null||!current.id.equals(target))return;
+                if(proposals.isEmpty()){new AlertDialog.Builder(this).setTitle("没有可靠的修正候选").setMessage("可能字幕已匹配，也可能原文不完整或无法唯一定位。未修改任何字幕。").setPositiveButton("关闭",null).show();return;}
+                String[] labels=new String[proposals.size()];boolean[] selected=new boolean[labels.length];
+                for(int i=0;i<labels.length;i++){ReferenceMatch.Proposal p=proposals.get(i);labels[i]=time(cues.get(p.index).start)+"\n原："+cues.get(p.index).text+"\n建议："+p.text;}
+                new AlertDialog.Builder(this).setTitle("发现 "+labels.length+" 处候选修正（请勾选确认）").setMultiChoiceItems(labels,selected,(d,i,checked)->selected[i]=checked)
+                    .setPositiveButton("保存勾选项",(d,w)->{if(current==null||!current.id.equals(target))return;int n=0;for(int i=0;i<selected.length;i++)if(selected[i]){ReferenceMatch.Proposal p=proposals.get(i);CaptionTimeline.Cue oldCue=cues.get(p.index);cues.set(p.index,new CaptionTimeline.Cue(oldCue.start,oldCue.end,p.text));n++;}if(n==0)return;try{new CaptionTimeline(cues).save(this,target);if(playback!=null)playback.reloadCaptions();toast("已修正 "+n+" 条字幕");}catch(Exception e){toast("保存失败："+e.getMessage());}}).setNegativeButton("取消",null).show();
+            });}).start();
     }
     private void startCaptionTranscription(){
         if(offlineBusy||!ready||current==null)return;final Track target=current;
         new AlertDialog.Builder(this).setTitle("生成逐句英文字幕").setMessage("本机识别完整音频。长音频可能耗时、发热，请保持 App 在前台。识别结果保存后可反复使用，无需联网。字幕时间和文字可能有误差。")
             .setPositiveButton("开始",(a,b)->{
                 if(playing()&&playback!=null)playback.pause();
-                OfflineWhisper job=new OfflineWhisper(this,captionModelSmall);offlineJob=job;offlineBusy=true;getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);ProgressDialog d=offlineProgress("离线生成字幕",job);
+                OfflineWhisper job=new OfflineWhisper(this,captionQuality);offlineJob=job;offlineBusy=true;getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);ProgressDialog d=offlineProgress("离线生成字幕",job);
                 new Thread(()->{String error=null;int count=0;try{CaptionTimeline t=job.transcribe(new File(getFilesDir(),target.id+".audio"),(phase,n)->runOnUiThread(()->{if(d.isShowing()){d.setMessage(phase);d.setProgress(n);}}));t.save(this,target.id);count=t.size();}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
                     final String msg=error;final int n=count;runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);d.dismiss();if(msg!=null){new AlertDialog.Builder(this).setTitle("字幕生成未完成").setMessage(msg+"\n也可使用字幕设置导入 SRT。").setPositiveButton("关闭",null).show();return;}if(playback!=null&&target==current)playback.reloadCaptions();refreshPosition();toast("已保存 "+n+" 条字幕");});}).start();
             }).setNegativeButton("取消",null).show();
@@ -199,7 +236,7 @@ public class MainActivity extends Activity {
         if(target!=current||!ready){toast("音频已切换，未导入");return;}if(replace)target.marks.clear();int added=0;for(Mark m:incoming){boolean exists=false;for(Mark old:target.marks)if(old.label.equals(m.label)||(old.ms==m.ms&&!old.label.startsWith("Section ")&&!m.label.startsWith("Section "))){exists=true;break;}if(!exists){target.marks.add(m);added++;}}sort();save();renderMarks();refreshPosition();toast("已导入 "+added+" 个标记"+(added<incoming.size()?"，已跳过冲突":""));
     }
     private void importAudio(){if(offlineBusy){toast("请先结束离线识别");return;}if(importing){toast("正在导入音频");return;}Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("audio/*");try{startActivityForResult(i,42);}catch(Exception e){toast("无法打开文件选择器");}}
-    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==44){if(result==RESULT_OK&&data!=null&&data.getData()!=null)importCaptions(data.getData());return;}if(req==45){if(result==RESULT_OK&&data!=null&&data.getData()!=null)prepareCaptionModel(data.getData());return;}if(req==43){if(result==RESULT_OK&&data!=null&&data.getData()!=null)prepareModel(data.getData());return;}if(req!=42||result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();String name="未命名音频";try(Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst()&&c.getString(0)!=null)name=c.getString(0);}catch(Exception ignored){}final String n=name,id=UUID.randomUUID().toString();importing=true;toast("正在复制音频到本机…");new Thread(()->{File out=new File(getFilesDir(),id+".audio");try(InputStream in=getContentResolver().openInputStream(uri);OutputStream o=new FileOutputStream(out)){if(in==null)throw new IOException();byte[] buf=new byte[65536];int k;while((k=in.read(buf))!=-1)o.write(buf,0,k);if(out.length()==0)throw new IOException();runOnUiThread(()->{importing=false;if(isFinishing()||isDestroyed())return;Track t=new Track(id,n);tracks.add(t);openTrack(t);save();toast("导入成功");});}catch(Exception e){out.delete();runOnUiThread(()->{importing=false;toast("导入失败：请检查文件和存储空间");});}}).start();}
+    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==46){if(result==RESULT_OK&&data!=null)scanReference(data);return;}if(req==44){if(result==RESULT_OK&&data!=null&&data.getData()!=null)importCaptions(data.getData());return;}if(req==45){if(result==RESULT_OK&&data!=null&&data.getData()!=null)prepareCaptionModel(data.getData());return;}if(req==43){if(result==RESULT_OK&&data!=null&&data.getData()!=null)prepareModel(data.getData());return;}if(req!=42||result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();String name="未命名音频";try(Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst()&&c.getString(0)!=null)name=c.getString(0);}catch(Exception ignored){}final String n=name,id=UUID.randomUUID().toString();importing=true;toast("正在复制音频到本机…");new Thread(()->{File out=new File(getFilesDir(),id+".audio");try(InputStream in=getContentResolver().openInputStream(uri);OutputStream o=new FileOutputStream(out)){if(in==null)throw new IOException();byte[] buf=new byte[65536];int k;while((k=in.read(buf))!=-1)o.write(buf,0,k);if(out.length()==0)throw new IOException();runOnUiThread(()->{importing=false;if(isFinishing()||isDestroyed())return;Track t=new Track(id,n);tracks.add(t);openTrack(t);save();toast("导入成功");});}catch(Exception e){out.delete();runOnUiThread(()->{importing=false;toast("导入失败：请检查文件和存储空间");});}}).start();}
     private void showLibrary(){if(offlineBusy){toast("请先结束离线识别");return;}if(tracks.isEmpty()){new AlertDialog.Builder(this).setTitle("音频库").setMessage("还没有音频。导入 MP3、M4A、WAV 等本地文件后即可标记题号。").setPositiveButton("导入",(d,w)->importAudio()).setNegativeButton("取消",null).show();return;}String[] names=new String[tracks.size()];for(int i=0;i<names.length;i++){Track t=tracks.get(i);names[i]=(t==current?"● ":"")+t.name+"  ·  "+t.marks.size()+" 题";}new AlertDialog.Builder(this).setTitle("音频库").setItems(names,(d,w)->openTrack(tracks.get(w))).setNeutralButton("管理音频",(d,w)->manageLibrary()).setPositiveButton("导入",(d,w)->importAudio()).show();}
     private void manageLibrary(){String[] names=new String[tracks.size()];for(int i=0;i<names.length;i++)names[i]=tracks.get(i).name;new AlertDialog.Builder(this).setTitle("选择要管理的音频").setItems(names,(d,w)->{Track t=tracks.get(w);new AlertDialog.Builder(this).setTitle(t.name).setItems(new String[]{"重命名","删除音频及其标记"},(a,b)->{if(b==0){EditText e=new EditText(this);e.setText(t.name);new AlertDialog.Builder(this).setTitle("重命名").setView(e).setPositiveButton("保存",(x,y)->{String s=e.getText().toString().trim();if(!s.isEmpty()){t.name=s;save();if(t==current){filename.setText(s);if(playback!=null)playback.rename(s);}}}).setNegativeButton("取消",null).show();}else new AlertDialog.Builder(this).setTitle("确认删除？").setMessage("将删除本机副本与题号标记，原始音频文件不受影响。").setPositiveButton("删除",(x,y)->deleteTrack(t)).setNegativeButton("取消",null).show();}).show();}).setNegativeButton("取消",null).show();}
     private void deleteTrack(Track t){if(t==current){release();current=null;selected="";duration=0;filename.setText("尚未导入音频");}tracks.remove(t);new File(getFilesDir(),t.id+".audio").delete();new android.util.AtomicFile(CaptionTimeline.file(this,t.id)).delete();if(current==null&&!tracks.isEmpty())openTrack(tracks.get(0));save();renderMarks();refreshPosition();}
