@@ -24,6 +24,7 @@ final class CaptionTimeline {
         cues.sort(Comparator.comparingInt(c->c.start));
     }
     int size(){return cues.size();}
+    ArrayList<Cue> snapshot(){return new ArrayList<>(cues);}
     Pair at(int ms){
         int lo=0,hi=cues.size();
         while(lo<hi){int mid=(lo+hi)>>>1;if(cues.get(mid).start<=ms)lo=mid+1;else hi=mid;}
