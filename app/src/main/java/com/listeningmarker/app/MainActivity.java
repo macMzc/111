@@ -121,14 +121,30 @@ public class MainActivity extends Activity {
             });}).start();
     }
     private void startCaptionTranscription(){
-        if(offlineBusy||!ready||current==null)return;final Track target=current;
-        new AlertDialog.Builder(this).setTitle("生成逐句英文字幕").setMessage("本机识别完整音频。长音频可能耗时、发热，请保持 App 在前台。识别结果保存后可反复使用，无需联网。字幕时间和文字可能有误差。")
+        if(offlineBusy||!ready||current==null)return;final Track target=current;final int chosen=captionQuality;
+        new AlertDialog.Builder(this).setTitle("生成/重新扫描逐句英文字幕").setMessage("本机识别完整音频。大型模型可能耗时、发热或超出可用内存。请保持 App 在前台。已有字幕将在新结果确认后才替换。")
             .setPositiveButton("开始",(a,b)->{
                 if(playing()&&playback!=null)playback.pause();
-                OfflineWhisper job=new OfflineWhisper(this,captionQuality);offlineJob=job;offlineBusy=true;getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);ProgressDialog d=offlineProgress("离线生成字幕",job);
-                new Thread(()->{String error=null;int count=0;try{CaptionTimeline t=job.transcribe(new File(getFilesDir(),target.id+".audio"),(phase,n)->runOnUiThread(()->{if(d.isShowing()){d.setMessage(phase);d.setProgress(n);}}));t.save(this,target.id);count=t.size();}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
-                    final String msg=error;final int n=count;runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);d.dismiss();if(msg!=null){new AlertDialog.Builder(this).setTitle("字幕生成未完成").setMessage(msg+"\n也可使用字幕设置导入 SRT。").setPositiveButton("关闭",null).show();return;}if(playback!=null&&target==current)playback.reloadCaptions();refreshPosition();toast("已保存 "+n+" 条字幕");});}).start();
+                OfflineWhisper job=new OfflineWhisper(this,chosen);offlineJob=job;offlineBusy=true;getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);ProgressDialog d=offlineProgress("离线扫描音频字幕",job);
+                new Thread(()->{String error=null;CaptionTimeline generated=null;try{generated=job.transcribe(new File(getFilesDir(),target.id+".audio"),(phase,n)->runOnUiThread(()->{if(d.isShowing()){d.setMessage(phase);d.setProgress(n);}}));}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
+                    final String msg=error;final CaptionTimeline fresh=generated;runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);d.dismiss();if(msg!=null){new AlertDialog.Builder(this).setTitle("字幕生成未完成").setMessage(msg+"\n可选用较小模型或导入 SRT。").setPositiveButton("关闭",null).show();return;}if(current!=target||fresh==null)return;reviewRescan(target,fresh);});}).start();
             }).setNegativeButton("取消",null).show();
+    }
+    private void reviewRescan(Track target,CaptionTimeline fresh){
+        CaptionTimeline old=CaptionTimeline.load(this,target.id);
+        StringBuilder report=new StringBuilder("新识别 "+fresh.size()+" 条字幕。");
+        if(old.size()>0){
+            report.append("\n旧字幕 "+old.size()+" 条。按时间段对照，下列差异可能来自文字或断句变化，不等于确定的错误。\n");
+            int different=0,shown=0;
+            for(CaptionTimeline.Cue cue:fresh.snapshot()){
+                String prior=old.at(cue.start+(cue.end-cue.start)/2).current;
+                ArrayList<ReferenceMatch.Word> a=ReferenceMatch.words(prior),b=ReferenceMatch.words(cue.text);
+                int denom=Math.max(a.size(),b.size());
+                if(denom>0&&ReferenceMatch.distance(a,b)>denom*0.2){different++;if(shown++<20)report.append("\n").append(time(cue.start)).append("\n旧：").append(prior.isEmpty()?"（无对应字幕）":prior).append("\n新：").append(cue.text).append("\n");}
+            }
+            report.append("\n发现 ").append(different).append(" 条差异候选。最多展示前20条，保存前请核对。");
+        }else report.append("\n请确认生成结果，时间和文字均可能存在误差。");
+        new AlertDialog.Builder(this).setTitle("字幕扫描结果").setMessage(report.toString()).setPositiveButton(old.size()>0?"使用新字幕":"保存字幕",(d,w)->{if(current!=target)return;try{fresh.save(this,target.id);if(playback!=null)playback.reloadCaptions();refreshPosition();toast("已保存 "+fresh.size()+" 条字幕");}catch(Exception e){toast("保存失败："+e.getMessage());}}).setNegativeButton(old.size()>0?"保留旧字幕":"取消",null).show();
     }
     private void importCaptions(Uri uri){
         if(current==null||!current.id.equals(pendingCaptionTrack)){toast("音频已切换，请重新导入字幕");return;}
