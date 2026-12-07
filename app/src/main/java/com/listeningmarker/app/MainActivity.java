@@ -90,7 +90,7 @@ public class MainActivity extends Activity {
     private void openModelBrowser(boolean mirror){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(OfflineWhisper.modelLink(captionQuality,mirror))));}catch(Exception e){toast("无法打开浏览器");}}
     private void modelOptions(){
         int q=captionQuality;
-        new AlertDialog.Builder(this).setTitle(OfflineWhisper.name(q)).setMessage(modelStatus(q)+"\n下载支持断点续传和备用线路，模型校验后才可使用。已有模型文件可直接导入，不必重新下载。")
+        new AlertDialog.Builder(this).setTitle(OfflineWhisper.name(q)+"\n"+modelStatus(q))
             .setItems(new String[]{"镜像优先 · 下载/继续","官方优先 · 下载/继续","浏览器下载（镜像）","浏览器下载（官方）","从本地导入（自动判断型号）"},(d,w)->{if(w==0||w==1){preferMirror=w==0;prepareCaptionModel(null);}else if(w==2||w==3)openModelBrowser(w==2);else pickModel();}).setNegativeButton("关闭",null).show();
     }
     private void prepareCaptionModel(Uri uri){
@@ -186,8 +186,8 @@ public class MainActivity extends Activity {
             if(!OfflineWhisper.hasModel(this)){
                 new AlertDialog.Builder(this).setTitle("首次准备英语识别模型")
                     .setMessage("Whisper Base English 量化模型约 60 MB。只下载模型，音频始终留在本机。下载一次后可完全离线使用。\n若下载失败，可手动下载 ggml-base.en-q5_1.bin 后选择导入。")
-                    .setPositiveButton("下载模型",(d,w)->prepareModel(null))
-                    .setNeutralButton("导入模型文件",(d,w)->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,43);})
+                    .setPositiveButton("下载模型",(d,w)->{captionQuality=0;generateAfterModel=false;modelOptions();})
+                    .setNeutralButton("导入模型文件",(d,w)->{captionQuality=0;generateAfterModel=false;pickModel();})
                     .setNegativeButton("取消",null).show();return;
             }
             if(!ready||current==null){toast("请先导入音频");return;}
