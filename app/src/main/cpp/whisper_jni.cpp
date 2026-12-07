@@ -56,13 +56,14 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_com_listeningmarker_app_OfflineWh
  return arr;
 }
 
-extern "C" JNIEXPORT jobjectArray JNICALL Java_com_listeningmarker_app_OfflineWhisper_inferCaptions(JNIEnv *e,jclass,jlong handle,jshortArray pcm,jint threads) {
+extern "C" JNIEXPORT jobjectArray JNICALL Java_com_listeningmarker_app_OfflineWhisper_inferCaptions(JNIEnv *e,jclass,jlong handle,jshortArray pcm,jint threads,jboolean accurate) {
  if(!handle){fail(e,"No Whisper context");return nullptr;}
  auto *a=reinterpret_cast<Engine*>(handle);
  jsize n=e->GetArrayLength(pcm);std::vector<jshort> raw(n);e->GetShortArrayRegion(pcm,0,n,raw.data());
  if(e->ExceptionCheck())return nullptr;
  std::vector<float> samples(n);for(int i=0;i<n;i++)samples[i]=raw[i]/32768.0f;
- auto p=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+ auto p=whisper_full_default_params(accurate?WHISPER_SAMPLING_BEAM_SEARCH:WHISPER_SAMPLING_GREEDY);
+ if(accurate){p.beam_search.beam_size=5;p.temperature=0.0f;p.temperature_inc=0.2f;}
  p.n_threads=std::max(1,std::min(threads,6));p.language="en";p.translate=false;p.no_context=true;p.no_timestamps=false;p.token_timestamps=true;
  p.print_progress=false;p.print_realtime=false;p.print_timestamps=false;p.print_special=false;
  p.abort_callback=[](void *u)->bool{return static_cast<Engine*>(u)->stop.load();};p.abort_callback_user_data=a;
