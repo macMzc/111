@@ -44,10 +44,33 @@ final class OfflineWhisper {
     private final Context context;
     private volatile boolean stopped;
     private long engine=0;
+    private final Object engineLock=new Object();
+    private volatile HttpsURLConnection activeConnection;
+    private volatile InputStream activeInput;
+    private volatile Thread worker;
+    boolean isCancelled(){return stopped;}
     OfflineWhisper(Context c){this(c,false);}
     OfflineWhisper(Context c,boolean small){this(c,small?1:0);}
     OfflineWhisper(Context c,int quality){context=c.getApplicationContext();this.quality=quality;}
-    synchronized void requestCancel(){stopped=true;if(engine!=0)cancel(engine);}
+    void requestCancel(){
+        stopped=true;
+        final Thread t=worker;if(t!=null)t.interrupt();
+        new Thread(()->{synchronized(engineLock){if(engine!=0)cancel(engine);}} ,"whisper-cancel").start();
+        new Thread(()->{HttpsURLConnection c=activeConnection;if(c!=null)try{c.disconnect();}catch(Exception ignored){}},"network-cancel").start();
+        new Thread(()->{InputStream in=activeInput;if(in!=null)try{in.close();}catch(Exception ignored){}},"stream-cancel").start();
+    }
+    private void loadEngine(File model)throws Exception{
+        check();long opened=open(model.getAbsolutePath());
+        synchronized(engineLock){engine=opened;if(stopped&&engine!=0)cancel(engine);}
+        check();if(opened==0)throw new IOException("模型加载失败");
+    }
+    private void releaseEngine(){long old;synchronized(engineLock){old=engine;engine=0;}if(old!=0)close(old);}
+    private void memoryCheck()throws IOException{
+        android.app.ActivityManager manager=(android.app.ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE);
+        android.app.ActivityManager.MemoryInfo m=new android.app.ActivityManager.MemoryInfo();manager.getMemoryInfo(m);
+        long need=new long[]{300_000_000L,650_000_000L,1_500_000_000L,2_700_000_000L}[quality];
+        if(m.lowMemory||m.availMem<need)throw new IOException("当前可用内存不足（约 "+size(m.availMem)+"）。请关闭其他应用或改用较小模型；已下载模型会保留。");
+    }
     private void check()throws IOException{if(stopped)throw new IOException("已取消");}
     static File modelFile(Context c){return new File(c.getFilesDir(),MODEL);}
     static boolean hasModel(Context c){return hasModel(c,false);}
@@ -66,7 +89,7 @@ final class OfflineWhisper {
         URL u=new URL(modelLink(quality,mirror));
         for(int i=0;i<9;i++){
             check();if(!"https".equalsIgnoreCase(u.getProtocol()))throw new IOException("拒绝非 HTTPS 链接");
-            HttpsURLConnection c=(HttpsURLConnection)u.openConnection();c.setConnectTimeout(12000);c.setReadTimeout(18000);c.setInstanceFollowRedirects(false);
+            HttpsURLConnection c=(HttpsURLConnection)u.openConnection();activeConnection=c;check();c.setConnectTimeout(10000);c.setReadTimeout(10000);c.setInstanceFollowRedirects(false);
             c.setRequestProperty("Accept-Encoding","identity");c.setRequestProperty("User-Agent","ListeningMarker/2.6");
             if(offset>0)c.setRequestProperty("Range","bytes="+offset+"-");
             int status;try{status=c.getResponseCode();}catch(Exception e){c.disconnect();throw e;}
@@ -75,8 +98,10 @@ final class OfflineWhisper {
         }throw new IOException("下载重定向过多");
     }
     void download(Progress p,boolean preferMirror)throws Exception{
-        File dest=chosenModel(),part=new File(context.getFilesDir(),modelName()+".part");
+        worker=Thread.currentThread();check();File dest=chosenModel(),part=new File(context.getFilesDir(),modelName()+".part");
+        if(hasModel(context,quality)){p.update("模型已安装",100);return;}
         if(part.length()>modelMax())part.delete();
+        if(part.length()>0&&Math.abs(part.length()-modelExpected())<25_000_000L){p.update("检查已下载文件，避免重复下载",0);if(modelHash().equals(hashFile(part,p))){check();if(!part.renameTo(dest))throw new IOException("保存模型失败");p.update("模型准备完成",100);return;}}
         spaceFor(Math.max(0,modelExpected()-part.length()));
         Exception last=null;
         for(int attempt=0;attempt<6;attempt++){
@@ -99,18 +124,19 @@ final class OfflineWhisper {
                 spaceFor(total-offset);
                 long count=offset,prior=offset,lastTime=android.os.SystemClock.elapsedRealtime();byte[] b=new byte[512*1024];
                 try(InputStream in=new BufferedInputStream(c.getInputStream(),b.length);OutputStream out=new BufferedOutputStream(new FileOutputStream(part,append),b.length)){
-                    int n;while((n=in.read(b))!=-1){check();count+=n;if(count>total)throw new IOException("下载长度异常");out.write(b,0,n);long now=android.os.SystemClock.elapsedRealtime();if(now-lastTime>=600){double rate=(count-prior)*1000.0/Math.max(1,now-lastTime)/1_000_000;p.update((mirror?"镜像":"官方")+" · "+size(count)+" / "+size(total)+String.format(Locale.US," · %.2f MB/s",rate),(int)Math.min(99,count*100/total));lastTime=now;prior=count;}}
+                    activeInput=in;while(count<total){check();int n=in.read(b,0,(int)Math.min(b.length,total-count));if(n<0)break;check();count+=n;if(count>total)throw new IOException("下载长度异常");out.write(b,0,n);long now=android.os.SystemClock.elapsedRealtime();if(now-lastTime>=600){double rate=(count-prior)*1000.0/Math.max(1,now-lastTime)/1_000_000;p.update((mirror?"镜像":"官方")+" · "+size(count)+" / "+size(total)+String.format(Locale.US," · %.2f MB/s",rate),(int)Math.min(99,count*100/total));lastTime=now;prior=count;}}
                 }
-                if(part.length()!=total)throw new IOException("连接提前结束，已保存断点");
+                activeInput=null;check();if(part.length()!=total)throw new IOException("连接提前结束，已保存断点");
+                c.disconnect();activeConnection=null;c=null;p.update("下载完成 · 正在校验 SHA-256",0);
                 String actual=hashFile(part,p);if(!modelHash().equals(actual)){part.delete();throw new IOException("SHA-256 不匹配，已清除错误文件");}
                 check();if(!part.renameTo(dest))throw new IOException("模型保存失败");p.update("模型准备完成",100);return;
             }catch(Exception e){last=e;check();p.update("连接中断，保留 "+size(part.length())+"，尝试备用线路",(int)Math.min(99,part.length()*100/modelExpected()));}
-            finally{if(c!=null)c.disconnect();}
+            finally{activeInput=null;activeConnection=null;if(c!=null)c.disconnect();}
         }
         throw new IOException("下载未完成；已保存 "+size(part.length())+"，下次可继续。"+(last==null?"":last.getMessage()));
     }
     int importAnyModel(InputStream in,Progress p)throws Exception{
-        File tmp=File.createTempFile("model-import-",".tmp",context.getFilesDir());
+        worker=Thread.currentThread();activeInput=in;check();File tmp=File.createTempFile("model-import-",".tmp",context.getFilesDir());
         try{
             MessageDigest digest=MessageDigest.getInstance("SHA-256");long count=0,last=0;byte[] b=new byte[1024*1024];
             try(OutputStream out=new BufferedOutputStream(new FileOutputStream(tmp),b.length)){
@@ -121,17 +147,17 @@ final class OfflineWhisper {
             if(matched<0)throw new IOException("文件未匹配四种支持模型。\n实际大小："+size(count)+"\nSHA-256："+h+"\n请检查是否下载完成，且不是 ZIP、网页或其他量化格式。");
             check();File dest=new File(context.getFilesDir(),name(matched));if(!tmp.renameTo(dest))throw new IOException("模型保存失败");
             new File(context.getFilesDir(),name(matched)+".part").delete();p.update("已识别 "+name(matched),100);return matched;
-        }finally{tmp.delete();}
+        }finally{activeInput=null;tmp.delete();}
     }
     void importModel(InputStream in,Progress p)throws Exception{int q=importAnyModel(in,p);if(q!=quality)throw new IOException("已成功导入 "+name(q)+"，请在字幕模型中选择对应档位。");}
     CaptionTimeline transcribe(File audio,Progress p)throws Exception{
-        if(!hasModel(context,quality))throw new IOException("请先准备所选英语模型");
+        worker=Thread.currentThread();check();if(!hasModel(context,quality))throw new IOException("请先准备所选英语模型");
         File pcm=File.createTempFile("captions-",".pcm",context.getCacheDir());
         CaptionTimeline.SentenceBuilder builder=new CaptionTimeline.SentenceBuilder();
         try{
             p.update("解码音频",0);decode(audio,pcm,(phase,n)->p.update("解码音频",n/10));check();
-            p.update("加载英语模型",10);
-            synchronized(this){check();engine=open(chosenModel().getAbsolutePath());}
+            p.update("正在加载模型到内存（尚未开始识别，可取消）",10);
+            memoryCheck();loadEngine(chosenModel());
             long samples=pcm.length()/2;
             try(RandomAccessFile in=new RandomAccessFile(pcm,"r")){
                 long offset=0;
@@ -151,7 +177,7 @@ final class OfflineWhisper {
                         if(best>=22*RATE)cut=best;
                     }
                     long energy=0;for(int i=0;i<cut;i++)energy+=Math.abs((int)block[i]);
-                    p.update("识别字幕："+(offset/RATE/60)+" 分 "+(offset/RATE%60)+" 秒 / "+(samples/RATE/60)+" 分钟",10+(int)(offset*88/samples));
+                    p.update("正在识别字幕（CPU 运算）："+(offset/RATE/60)+" 分 "+(offset/RATE%60)+" 秒 / "+(samples/RATE/60)+" 分钟",10+(int)(offset*88/samples));
                     if(energy>cut*100L){String[] rows=inferCaptions(engine,Arrays.copyOf(block,cut),Math.max(1,Runtime.getRuntime().availableProcessors()-2),quality>=2);check();builder.addRows(rows,(int)(offset*1000/RATE),cut*1000/RATE);}
                     else builder.flush();
                     offset+=cut;
@@ -159,7 +185,7 @@ final class OfflineWhisper {
             }
             CaptionTimeline timeline=builder.finish();if(timeline.size()==0)throw new IOException("未识别到字幕。可改用另一模型或导入 SRT。");
             p.update("字幕生成完成",100);return timeline;
-        }finally{synchronized(this){if(engine!=0){close(engine);engine=0;}}pcm.delete();}
+        }finally{releaseEngine();pcm.delete();}
     }
     ArrayList<Candidate> recognizeCet4(File audio,Progress p)throws Exception{
         check();File pcm=File.createTempFile("cet4-",".pcm",context.getCacheDir());
@@ -187,7 +213,7 @@ final class OfflineWhisper {
         try{
             p.update("解码音频到 16 kHz 单声道",0);decode(audio,pcm,p);check();
             p.update("加载 Whisper 模型",0);
-            synchronized(this){check();engine=open(modelFile(context).getAbsolutePath());}
+            memoryCheck();loadEngine(modelFile(context));
             long samples=pcm.length()/2;
             try(RandomAccessFile in=new RandomAccessFile(pcm,"r")){
                 for(long offset=0;offset<samples;offset+=STEP){
@@ -208,7 +234,7 @@ final class OfflineWhisper {
             // Conflicting occurrences far apart are omitted rather than guessing.
             for(ArrayList<Candidate> g:found.values())if(g.size()==1)result.add(g.get(0));
             result.sort(Comparator.comparingInt(c->c.ms));p.update("识别完成，准备预览",100);return result;
-        }finally{synchronized(this){if(engine!=0){close(engine);engine=0;}}pcm.delete();}
+        }finally{releaseEngine();pcm.delete();}
     }
     static ArrayList<Candidate> extract(String[] tokens,int offset,long length){
         StringBuilder all=new StringBuilder();ArrayList<Integer> starts=new ArrayList<>(),ends=new ArrayList<>(),times=new ArrayList<>();ArrayList<Float> conf=new ArrayList<>();
