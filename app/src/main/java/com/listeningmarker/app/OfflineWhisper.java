@@ -21,7 +21,10 @@ final class OfflineWhisper {
     private final int quality;
     static String name(int q){return q==3?LARGE_MODEL:q==2?MEDIUM_MODEL:q==1?SMALL_MODEL:MODEL;}
     static long expected(int q){return q==3?1_080_000_000L:q==2?539_000_000L:q==1?190_000_000L:60_000_000L;}
-    private String modelHash(){return quality==3?LARGE_SHA:quality==2?MEDIUM_SHA:quality==1?SMALL_SHA:SHA;}
+    private static String modelHash(int q){return q==3?LARGE_SHA:q==2?MEDIUM_SHA:q==1?SMALL_SHA:SHA;}
+    private String modelHash(){return modelHash(quality);}
+    static String modelLink(int q,boolean mirror){return "https://"+(mirror?"hf-mirror.com":"huggingface.co")+"/ggerganov/whisper.cpp/resolve/main/"+name(q)+"?download=true";}
+    static long partial(Context c,int q){return new File(c.getFilesDir(),name(q)+".part").length();}
     private String modelName(){return name(quality);}
     private long modelMax(){return expected(quality)+30_000_000L;}
     private long modelExpected(){return expected(quality);}
@@ -51,35 +54,76 @@ final class OfflineWhisper {
     static boolean hasModel(Context c,boolean small){return hasModel(c,small?1:0);}
     static boolean hasModel(Context c,int q){File f=new File(c.getFilesDir(),name(q));return f.isFile()&&Math.abs(f.length()-expected(q))<25_000_000L;}
     private File chosenModel(){return new File(context.getFilesDir(),modelName());}
-    void download(Progress progress)throws Exception {
-        File dest=chosenModel(),tmp=new File(context.getFilesDir(),modelName()+".part");tmp.delete();
-        HttpsURLConnection con=null;
-        try {
-            URL url=new URL("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"+modelName());
-            for(int i=0;i<6;i++){
-                check();if(!"https".equalsIgnoreCase(url.getProtocol()))throw new IOException("非 HTTPS 下载地址");
-                con=(HttpsURLConnection)url.openConnection();con.setConnectTimeout(15000);con.setReadTimeout(20000);con.setInstanceFollowRedirects(false);
-                int status=con.getResponseCode();
-                if(status>=300&&status<400){String next=con.getHeaderField("Location");con.disconnect();con=null;if(next==null)throw new IOException("模型下载重定向失败");url=new URL(url,next);continue;}
-                if(status!=200)throw new IOException("模型服务器 HTTP "+status);
-                long expected=con.getContentLengthLong();
-                try(InputStream in=con.getInputStream()){copyModel(in,tmp,expected,progress);}
-                if(!tmp.renameTo(dest))throw new IOException("模型保存失败");return;
+    void download(Progress progress)throws Exception{download(progress,false);}
+    private static String size(long n){return String.format(Locale.US,"%.1f MB",n/1_000_000.0);}
+    private String hashFile(File f,Progress progress)throws Exception{
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");byte[] b=new byte[1024*1024];long count=0,last=0;
+        try(InputStream in=new BufferedInputStream(new FileInputStream(f))){int n;while((n=in.read(b))!=-1){check();digest.update(b,0,n);count+=n;long now=android.os.SystemClock.elapsedRealtime();if(now-last>=500){last=now;progress.update("验证文件完整性 "+size(count)+" / "+size(f.length()),Math.min(99,(int)(100*count/Math.max(1,f.length()))));}}}
+        StringBuilder h=new StringBuilder();for(byte x:digest.digest())h.append(String.format(Locale.US,"%02x",x&255));return h.toString();
+    }
+    private void spaceFor(long bytes)throws IOException{if(context.getFilesDir().getUsableSpace()<bytes+32_000_000L)throw new IOException("可用存储不足，需要额外 "+size(bytes+32_000_000L));}
+    private HttpsURLConnection connect(boolean mirror,long offset)throws Exception{
+        URL u=new URL(modelLink(quality,mirror));
+        for(int i=0;i<9;i++){
+            check();if(!"https".equalsIgnoreCase(u.getProtocol()))throw new IOException("拒绝非 HTTPS 链接");
+            HttpsURLConnection c=(HttpsURLConnection)u.openConnection();c.setConnectTimeout(12000);c.setReadTimeout(18000);c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("Accept-Encoding","identity");c.setRequestProperty("User-Agent","ListeningMarker/2.6");
+            if(offset>0)c.setRequestProperty("Range","bytes="+offset+"-");
+            int status;try{status=c.getResponseCode();}catch(Exception e){c.disconnect();throw e;}
+            if(status>=300&&status<400){String next=c.getHeaderField("Location");c.disconnect();if(next==null)throw new IOException("下载链接重定向无效");u=new URL(u,next);continue;}
+            return c;
+        }throw new IOException("下载重定向过多");
+    }
+    void download(Progress p,boolean preferMirror)throws Exception{
+        File dest=chosenModel(),part=new File(context.getFilesDir(),modelName()+".part");
+        if(part.length()>modelMax())part.delete();
+        spaceFor(Math.max(0,modelExpected()-part.length()));
+        Exception last=null;
+        for(int attempt=0;attempt<6;attempt++){
+            check();boolean mirror=attempt%2==0?preferMirror:!preferMirror;HttpsURLConnection c=null;
+            try{
+                long offset=part.length();p.update((mirror?"镜像":"官方")+" · 连接中 · 已保存 "+size(offset),(int)Math.min(99,offset*100/modelExpected()));
+                c=connect(mirror,offset);int status=c.getResponseCode();
+                if(status==416&&offset>0){
+                    if(modelHash().equals(hashFile(part,p))){if(!part.renameTo(dest))throw new IOException("保存模型失败");p.update("模型准备完成",100);return;}
+                    part.delete();throw new IOException("已保存的分片不完整，重新获取");
+                }
+                if(status!=200&&status!=206)throw new IOException("服务器 HTTP "+status);
+                long total;boolean append=status==206&&offset>0;
+                if(status==206){
+                    String range=c.getHeaderField("Content-Range");Matcher m=Pattern.compile("bytes (\\d+)-(\\d+)/(\\d+)").matcher(range==null?"":range);
+                    if(!m.matches()||Long.parseLong(m.group(1))!=offset)throw new IOException("服务器断点不匹配");
+                    total=Long.parseLong(m.group(3));if(Long.parseLong(m.group(2))>=total)throw new IOException("分片范围异常");
+                }else{offset=0;total=c.getContentLengthLong();}
+                if(total<=0||Math.abs(total-modelExpected())>25_000_000L)throw new IOException("服务器返回文件大小异常："+size(total));
+                spaceFor(total-offset);
+                long count=offset,prior=offset,lastTime=android.os.SystemClock.elapsedRealtime();byte[] b=new byte[512*1024];
+                try(InputStream in=new BufferedInputStream(c.getInputStream(),b.length);OutputStream out=new BufferedOutputStream(new FileOutputStream(part,append),b.length)){
+                    int n;while((n=in.read(b))!=-1){check();count+=n;if(count>total)throw new IOException("下载长度异常");out.write(b,0,n);long now=android.os.SystemClock.elapsedRealtime();if(now-lastTime>=600){double rate=(count-prior)*1000.0/Math.max(1,now-lastTime)/1_000_000;p.update((mirror?"镜像":"官方")+" · "+size(count)+" / "+size(total)+String.format(Locale.US," · %.2f MB/s",rate),(int)Math.min(99,count*100/total));lastTime=now;prior=count;}}
+                }
+                if(part.length()!=total)throw new IOException("连接提前结束，已保存断点");
+                String actual=hashFile(part,p);if(!modelHash().equals(actual)){part.delete();throw new IOException("SHA-256 不匹配，已清除错误文件");}
+                check();if(!part.renameTo(dest))throw new IOException("模型保存失败");p.update("模型准备完成",100);return;
+            }catch(Exception e){last=e;check();p.update("连接中断，保留 "+size(part.length())+"，尝试备用线路",(int)Math.min(99,part.length()*100/modelExpected()));}
+            finally{if(c!=null)c.disconnect();}
+        }
+        throw new IOException("下载未完成；已保存 "+size(part.length())+"，下次可继续。"+(last==null?"":last.getMessage()));
+    }
+    int importAnyModel(InputStream in,Progress p)throws Exception{
+        File tmp=File.createTempFile("model-import-",".tmp",context.getFilesDir());
+        try{
+            MessageDigest digest=MessageDigest.getInstance("SHA-256");long count=0,last=0;byte[] b=new byte[1024*1024];
+            try(OutputStream out=new BufferedOutputStream(new FileOutputStream(tmp),b.length)){
+                int n;while((n=in.read(b))!=-1){check();count+=n;if(count>1_120_000_000L)throw new IOException("文件超过支持的模型大小，请选择量化 .bin 模型");if(context.getFilesDir().getUsableSpace()<n+8_000_000L)throw new IOException("存储空间不足");out.write(b,0,n);digest.update(b,0,n);long now=android.os.SystemClock.elapsedRealtime();if(now-last>=500){last=now;p.update("读取并校验 "+size(count),(int)Math.min(99,count*100/Math.max(1,modelExpected())));}}
             }
-            throw new IOException("模型服务器重定向过多");
-        }finally{if(con!=null)con.disconnect();tmp.delete();}
+            StringBuilder h=new StringBuilder();for(byte x:digest.digest())h.append(String.format(Locale.US,"%02x",x&255));
+            int matched=-1;for(int q=0;q<4;q++)if(modelHash(q).equals(h.toString())){matched=q;break;}
+            if(matched<0)throw new IOException("文件未匹配四种支持模型。\n实际大小："+size(count)+"\nSHA-256："+h+"\n请检查是否下载完成，且不是 ZIP、网页或其他量化格式。");
+            check();File dest=new File(context.getFilesDir(),name(matched));if(!tmp.renameTo(dest))throw new IOException("模型保存失败");
+            new File(context.getFilesDir(),name(matched)+".part").delete();p.update("已识别 "+name(matched),100);return matched;
+        }finally{tmp.delete();}
     }
-    void importModel(InputStream in,Progress progress)throws Exception{
-        File dest=chosenModel(),tmp=new File(context.getFilesDir(),modelName()+".part");tmp.delete();
-        try{copyModel(in,tmp,-1,progress);if(!tmp.renameTo(dest))throw new IOException("模型保存失败");}finally{tmp.delete();}
-    }
-    private void copyModel(InputStream in,File tmp,long expected,Progress p)throws Exception{
-        MessageDigest digest=MessageDigest.getInstance("SHA-256");long total=0;byte[] b=new byte[65536];
-        try(OutputStream out=new BufferedOutputStream(new FileOutputStream(tmp))){int n;while((n=in.read(b))!=-1){check();total+=n;if(total>modelMax())throw new IOException("文件不是所选英语模型");out.write(b,0,n);digest.update(b,0,n);if(total%(1024*1024)<65536)p.update("校验并保存模型", (int)Math.min(99,total*100/Math.max(1,expected>0?expected:modelExpected())));}}
-        StringBuilder hash=new StringBuilder();for(byte x:digest.digest())hash.append(String.format(Locale.US,"%02x",x&255));
-        if(!modelHash().equals(hash.toString()))throw new IOException("模型 SHA-256 不匹配，请重新下载指定模型");
-        check();p.update("模型准备完成",100);
-    }
+    void importModel(InputStream in,Progress p)throws Exception{int q=importAnyModel(in,p);if(q!=quality)throw new IOException("已成功导入 "+name(q)+"，请在字幕模型中选择对应档位。");}
     CaptionTimeline transcribe(File audio,Progress p)throws Exception{
         if(!hasModel(context,quality))throw new IOException("请先准备所选英语模型");
         File pcm=File.createTempFile("captions-",".pcm",context.getCacheDir());
