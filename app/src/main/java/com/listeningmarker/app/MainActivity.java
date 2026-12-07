@@ -17,8 +17,8 @@ import java.io.*;
 import java.util.*;
 
 public class MainActivity extends Activity {
-    private final int BG=0xfff3f5f3, WHITE=0xffffffff, INK=0xff18332f, MUTED=0xff64746e, GREEN=0xff275b57, PALE=0xffe1ece6, GOLD=0xffb87822;
-    private TextView currentCaption,nextCaption;private int captionQuality=2;private String pendingCaptionTrack="";
+    private final int BG=0xfff2f5f5, WHITE=0xffffffff, INK=0xff172e2c, MUTED=0xff647873, GREEN=0xff17675e, PALE=0xffe4f1ed, GOLD=0xffb87822;
+    private TextView currentCaption,nextCaption;private int captionQuality=2;private boolean preferMirror=true,generateAfterModel=true;private String pendingCaptionTrack="";
     private OfflineWhisper offlineJob; private boolean offlineBusy=false; private android.net.Uri modelImportUri;
     private final ArrayList<Track> tracks=new ArrayList<>();
     private final Handler handler=new Handler(Looper.getMainLooper());
@@ -48,16 +48,16 @@ public class MainActivity extends Activity {
     private LinearLayout panel(){LinearLayout p=column();p.setPadding(dp(16),dp(15),dp(16),dp(15));p.setBackground(bg(WHITE,18));return p;}
     private void build(){
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);LinearLayout root=column();root.setPadding(dp(16),dp(20),dp(16),dp(24));scroll.addView(root);setContentView(scroll);
-        TextView brand=text("听力题标",30,INK,true);root.addView(brand);root.addView(text("标记每一题 · 随时回听",13,MUTED,false));space(root,16);
+        LinearLayout header=row();TextView brand=text("听力题标",28,INK,true);header.addView(brand,new LinearLayout.LayoutParams(0,-2,1));header.addView(button("模型管理",GREEN,PALE,this::modelManager));root.addView(header);root.addView(text("LISTENING STUDIO  /  V2.6",11,MUTED,true));space(root,16);
         LinearLayout top=row();libraryButton=button("音频库 ("+tracks.size()+")",GREEN,PALE,this::showLibrary);fill(top,libraryButton,1);fill(top,button("＋ 导入音频",WHITE,GREEN,this::importAudio),1);root.addView(top);space(root,14);
-        LinearLayout card=panel();filename=text("尚未导入音频",18,INK,true);card.addView(filename);space(card,12);
-        question=text("等待播放",26,GREEN,true);card.addView(question);hint=text("播放时点击下方按钮，在当前时间添加题号",12,MUTED,false);card.addView(hint);space(card,10);LinearLayout captionPanel=column();captionPanel.setBackground(bg(PALE,12));captionPanel.setPadding(dp(12),dp(12),dp(12),dp(12));captionPanel.addView(text("当前句",11,MUTED,true));currentCaption=text("尚未生成字幕",20,INK,true);captionPanel.addView(currentCaption);space(captionPanel,8);captionPanel.addView(text("下一句",11,MUTED,true));nextCaption=text("",15,MUTED,false);captionPanel.addView(nextCaption);space(captionPanel,10);LinearLayout captionButtons=row();fill(captionButtons,button("字幕设置",WHITE,GREEN,this::captionMenu),1);fill(captionButtons,button("桌面字幕",GREEN,WHITE,this::overlayMenu),1);fill(captionButtons,button("锁屏字幕",GREEN,WHITE,this::openCaptionScreen),1);captionPanel.addView(captionButtons);card.addView(captionPanel);space(card,10);
+        LinearLayout card=panel();card.addView(text("正在播放",11,MUTED,true));space(card,6);filename=text("尚未导入音频",18,INK,true);card.addView(filename);space(card,12);
+        question=text("等待播放",26,GREEN,true);card.addView(question);hint=text("播放时点击下方按钮，在当前时间添加题号",12,MUTED,false);card.addView(hint);space(card,10);LinearLayout captionPanel=column();captionPanel.setBackground(bg(0xff173d37,16));captionPanel.setPadding(dp(12),dp(12),dp(12),dp(12));captionPanel.addView(text("CURRENT  ·  当前句",11,0xffa7d4c6,true));currentCaption=text("尚未生成字幕",22,WHITE,true);currentCaption.setLineSpacing(dp(3),1.08f);captionPanel.addView(currentCaption);space(captionPanel,8);captionPanel.addView(text("NEXT  ·  下一句",11,0xffa7d4c6,true));nextCaption=text("",16,0xffc6ded6,false);nextCaption.setLineSpacing(dp(2),1.05f);captionPanel.addView(nextCaption);space(captionPanel,10);LinearLayout captionButtons=row();fill(captionButtons,button("生成/校对",WHITE,GREEN,this::captionMenu),1);fill(captionButtons,button("桌面字幕",GREEN,WHITE,this::overlayMenu),1);fill(captionButtons,button("锁屏字幕",GREEN,WHITE,this::openCaptionScreen),1);captionPanel.addView(captionButtons);card.addView(captionPanel);space(card,10);
         rail=new MarkRail();card.addView(rail,new LinearLayout.LayoutParams(-1,dp(34)));
         seek=new SeekBar(this);seek.setMax(1000);seek.setProgressTintList(ColorStateList.valueOf(GREEN));seek.setThumbTintList(ColorStateList.valueOf(GREEN));card.addView(seek);seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){dragging=true;}public void onStopTrackingTouch(SeekBar s){dragging=false;if(ready)jump((int)((long)s.getProgress()*duration/1000));}public void onProgressChanged(SeekBar s,int p,boolean user){if(user&&ready)elapsed.setText(time((int)((long)p*duration/1000)));}});
         LinearLayout times=row();elapsed=text("00:00",13,MUTED,false);total=text("00:00",13,MUTED,false);times.addView(elapsed,new LinearLayout.LayoutParams(0,-2,1));times.addView(total);card.addView(times);space(card,12);
         LinearLayout controls=row();fill(controls,button("上一题",GREEN,PALE,()->step(-1)),1);play=button("▶ 播放",WHITE,GREEN,this::toggle);fill(controls,play,2);fill(controls,button("下一题",GREEN,PALE,()->step(1)),1);card.addView(controls);space(card,8);
         LinearLayout extras=row();fill(extras,button("−5 秒",GREEN,PALE,()->jump(pos()-5000)),1);speedButton=button("1.0×",GREEN,PALE,this::chooseSpeed);fill(extras,speedButton,1);fill(extras,button("＋5 秒",GREEN,PALE,()->jump(pos()+5000)),1);card.addView(extras);space(card,12);
-        addButton=button("＋ 标记当前为第 1 题",WHITE,GREEN,this::addMark);card.addView(addButton,new LinearLayout.LayoutParams(-1,dp(55)));space(card,8);LinearLayout sectionControls=row();for(int i=0;i<3;i++){final int index=i;fill(sectionControls,button("Section "+(char)('A'+i),GREEN,PALE,()->sectionAction(index)),1);}card.addView(sectionControls);space(card,8);card.addView(button("⚡ 四级极速分题（无需模型）",WHITE,GREEN,()->{if(!ready||current==null){toast("请先导入音频");return;}new AlertDialog.Builder(this).setTitle("四级极速分题").setMessage("检测真实答题停顿，校验 25 题与 8 组材料结构，并尝试定位 Section A/B/C 开头。不需要下载模型。时间为停顿推定，导入前请试听核对。").setPositiveButton("开始",(d,w)->startOffline(true)).setNegativeButton("取消",null).show();}));space(card,8);card.addView(button("Whisper 语音识别（较慢）",GREEN,PALE,this::offlineMenu));space(card,8);card.addView(button("手动导入 AI 识别结果",GREEN,PALE,this::aiMarkers));root.addView(card);space(root,16);
+        root.addView(card);space(root,12);LinearLayout tools=panel();tools.addView(text("智能分题",19,INK,true));tools.addView(text("定位 Section A / B / C 与 25 道题",12,MUTED,false));space(tools,10);addButton=button("＋ 标记当前为第 1 题",WHITE,GREEN,this::addMark);tools.addView(addButton,new LinearLayout.LayoutParams(-1,dp(55)));space(tools,8);LinearLayout sectionControls=row();for(int i=0;i<3;i++){final int index=i;fill(sectionControls,button("Section "+(char)('A'+i),GREEN,PALE,()->sectionAction(index)),1);}tools.addView(sectionControls);space(tools,8);tools.addView(button("⚡ 四级极速分题（无需模型）",WHITE,GREEN,()->{if(!ready||current==null){toast("请先导入音频");return;}new AlertDialog.Builder(this).setTitle("四级极速分题").setMessage("检测真实答题停顿，校验 25 题与 8 组材料结构，并尝试定位 Section A/B/C 开头。不需要下载模型。时间为停顿推定，导入前请试听核对。").setPositiveButton("开始",(d,w)->startOffline(true)).setNegativeButton("取消",null).show();}));space(tools,8);tools.addView(button("Whisper 语音识别（较慢）",GREEN,PALE,this::offlineMenu));space(tools,8);tools.addView(button("手动导入 AI 识别结果",GREEN,PALE,this::aiMarkers));root.addView(tools);space(root,16);
         LinearLayout markers=panel();LinearLayout heading=row();heading.addView(text("分区与题号目录",19,INK,true),new LinearLayout.LayoutParams(0,-2,1));count=text("0 个标记",12,MUTED,false);heading.addView(count);markers.addView(heading);space(markers,8);markRows=column();markers.addView(markRows);root.addView(markers);space(root,12);root.addView(text("点击题号直接跳转，长按或点击 ⋯ 修改标记。所有音频和题号保存在本机。",12,MUTED,false));renderMarks();}
     private void captionMenu(){
         if(offlineBusy){toast("已有离线任务运行");return;}
@@ -70,20 +70,37 @@ public class MainActivity extends Activity {
             else new AlertDialog.Builder(this).setTitle("清除字幕？").setMessage("只清除字幕，音频和题号不受影响。").setPositiveButton("清除",(a,b)->{new android.util.AtomicFile(CaptionTimeline.file(this,current.id)).delete();if(playback!=null)playback.reloadCaptions();refreshPosition();}).setNegativeButton("取消",null).show();
         }).show();
     }
+    private String modelStatus(int q){
+        if(OfflineWhisper.hasModel(this,q))return "已安装";
+        long n=OfflineWhisper.partial(this,q);
+        return n>0?String.format(Locale.US,"已下载 %.1f MB，可继续",n/1_000_000.0):"未安装";
+    }
+    private void modelManager(){
+        if(offlineBusy){toast("已有任务正在运行");return;}
+        String[] labels=new String[4];String[] names={"Base English · 60 MB","Small English · 190 MB","Medium English · 539 MB","Large V3 · 1.08 GB"};
+        for(int i=0;i<4;i++)labels[i]=names[i]+"\n"+modelStatus(i);
+        new AlertDialog.Builder(this).setTitle("离线模型管理").setItems(labels,(d,w)->{captionQuality=w;generateAfterModel=false;modelOptions();}).setNeutralButton("导入已有模型",(d,w)->{generateAfterModel=false;pickModel();}).setNegativeButton("关闭",null).show();
+    }
+    private void pickModel(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,45);}
     private void captionPrepare(){
+        generateAfterModel=true;
         if(OfflineWhisper.hasModel(this,captionQuality)){startCaptionTranscription();return;}
-        String model=OfflineWhisper.name(captionQuality);
-        new AlertDialog.Builder(this).setTitle("首次准备字幕模型").setMessage("下载一次后离线生成字幕，不上传音频。模型文件："+model)
-            .setPositiveButton("下载模型",(d,w)->prepareCaptionModel(null))
-            .setNeutralButton("导入模型",(d,w)->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,45);}).setNegativeButton("取消",null).show();
+        modelOptions();
+    }
+    private void openModelBrowser(boolean mirror){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(OfflineWhisper.modelLink(captionQuality,mirror))));}catch(Exception e){toast("无法打开浏览器");}}
+    private void modelOptions(){
+        int q=captionQuality;
+        new AlertDialog.Builder(this).setTitle(OfflineWhisper.name(q)).setMessage(modelStatus(q)+"\n下载支持断点续传和备用线路，模型校验后才可使用。已有模型文件可直接导入，不必重新下载。")
+            .setItems(new String[]{"镜像优先 · 下载/继续","官方优先 · 下载/继续","浏览器下载（镜像）","浏览器下载（官方）","从本地导入（自动判断型号）"},(d,w)->{if(w==0||w==1){preferMirror=w==0;prepareCaptionModel(null);}else if(w==2||w==3)openModelBrowser(w==2);else pickModel();}).setNegativeButton("关闭",null).show();
     }
     private void prepareCaptionModel(Uri uri){
-        if(offlineBusy)return;final int quality=captionQuality;
+        if(offlineBusy)return;final int quality=captionQuality;final boolean autoStart=generateAfterModel,mirror=preferMirror;
         try{
-            OfflineWhisper job=new OfflineWhisper(this,quality);offlineJob=job;offlineBusy=true;ProgressDialog d=offlineProgress("准备字幕模型",job);
-            new Thread(()->{String error=null;try{OfflineWhisper.Progress p=(phase,n)->runOnUiThread(()->{if(d.isShowing()){d.setMessage(phase);d.setProgress(n);}});if(uri==null)job.download(p);else try(InputStream in=getContentResolver().openInputStream(uri)){if(in==null)throw new IOException("无法读取模型");job.importModel(in,p);}}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
-                final String msg=error;runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;d.dismiss();if(msg==null)startCaptionTranscription();else new AlertDialog.Builder(this).setTitle("模型准备失败").setMessage(msg+"\n可手动下载后导入：\nhttps://huggingface.co/ggerganov/whisper.cpp/resolve/main/"+OfflineWhisper.name(quality)).setPositiveButton("关闭",null).show();});}).start();
-        }catch(Throwable e){offlineBusy=false;offlineJob=null;toast("无法启动模型准备");}
+            OfflineWhisper job=new OfflineWhisper(this,quality);offlineJob=job;offlineBusy=true;ProgressDialog d=offlineProgress(uri==null?"下载离线模型":"导入离线模型",job);
+            if(uri==null)d.getButton(DialogInterface.BUTTON_NEGATIVE).setText("暂停");
+            new Thread(()->{String error=null;int actual=quality;try{OfflineWhisper.Progress p=(phase,n)->runOnUiThread(()->{if(d.isShowing()){d.setMessage(phase);d.setProgress(n);}});if(uri==null)job.download(p,mirror);else try(InputStream in=getContentResolver().openInputStream(uri)){if(in==null)throw new IOException("无法读取模型");actual=job.importAnyModel(in,p);}}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
+                final String msg=error;final int imported=actual;runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;d.dismiss();if(msg==null){captionQuality=imported;toast("已准备 "+OfflineWhisper.name(imported));if(autoStart&&ready&&current!=null)startCaptionTranscription();else modelManager();}else new AlertDialog.Builder(this).setTitle("模型准备未完成").setMessage(msg+(uri==null?"\n已下载分片将保留（如果文件校验失败则清除）。":"\n请确认文件为支持的 GGML 量化模型。")).setPositiveButton("继续/重试",(a,b)->modelOptions()).setNeutralButton("导入已有文件",(a,b)->pickModel()).setNegativeButton("关闭",null).show();});}).start();
+        }catch(Throwable e){offlineBusy=false;offlineJob=null;toast("无法启动模型准备："+e.getMessage());}
     }
     private void scanReference(Intent data){
         final String target=pendingCaptionTrack;ArrayList<Uri> images=new ArrayList<>();
