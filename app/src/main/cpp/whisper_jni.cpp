@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <memory>
 
-struct Engine { whisper_context *ctx; std::atomic<bool> stop{false}; };
+struct Engine { whisper_context *ctx; std::atomic<bool> stop{false}; std::atomic<int> progress{0}; };
 static void fail(JNIEnv *e,const char *msg) { e->ThrowNew(e->FindClass("java/io/IOException"),msg); }
 extern "C" JNIEXPORT jlong JNICALL Java_com_listeningmarker_app_OfflineWhisper_open(JNIEnv *e,jclass,jstring model) {
  const char *p=e->GetStringUTFChars(model,nullptr);
@@ -20,6 +20,9 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_listeningmarker_app_OfflineWhisper_o
 }
 extern "C" JNIEXPORT void JNICALL Java_com_listeningmarker_app_OfflineWhisper_cancel(JNIEnv *,jclass,jlong handle) {
  if(handle)reinterpret_cast<Engine*>(handle)->stop.store(true);
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_listeningmarker_app_OfflineWhisper_nativeProgress(JNIEnv *,jclass,jlong handle) {
+ return handle?reinterpret_cast<Engine*>(handle)->progress.load():0;
 }
 extern "C" JNIEXPORT void JNICALL Java_com_listeningmarker_app_OfflineWhisper_close(JNIEnv *,jclass,jlong handle) {
  if(!handle)return;auto *a=reinterpret_cast<Engine*>(handle);whisper_free(a->ctx);delete a;
@@ -63,11 +66,14 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_com_listeningmarker_app_OfflineWh
  if(e->ExceptionCheck())return nullptr;
  std::vector<float> samples(n);for(int i=0;i<n;i++)samples[i]=raw[i]/32768.0f;
  auto p=whisper_full_default_params(accurate?WHISPER_SAMPLING_BEAM_SEARCH:WHISPER_SAMPLING_GREEDY);
- if(accurate){p.beam_search.beam_size=5;p.temperature=0.0f;p.temperature_inc=0.2f;}
- p.n_threads=std::max(1,std::min(threads,6));p.language="en";p.translate=false;p.no_context=true;p.no_timestamps=false;p.token_timestamps=true;
+ if(accurate){p.beam_search.beam_size=2;}
+ a->progress.store(0);p.temperature=0.0f;p.temperature_inc=0.0f;p.greedy.best_of=1;
+ p.progress_callback=[](whisper_context *,whisper_state *,int value,void *u){static_cast<Engine*>(u)->progress.store(value);};p.progress_callback_user_data=a;
+ p.n_threads=std::max(1,std::min(threads,4));p.language="en";p.translate=false;p.no_context=true;p.no_timestamps=false;p.token_timestamps=true;
  p.print_progress=false;p.print_realtime=false;p.print_timestamps=false;p.print_special=false;
  p.abort_callback=[](void *u)->bool{return static_cast<Engine*>(u)->stop.load();};p.abort_callback_user_data=a;
  if(a->stop.load()||whisper_full(a->ctx,p,samples.data(),n)!=0){fail(e,"Whisper cancelled or inference failed");return nullptr;}
+ a->progress.store(100);
  std::vector<std::string> tokens;
  for(int s=0;s<whisper_full_n_segments(a->ctx);s++){
    int64_t seg0=whisper_full_get_segment_t0(a->ctx,s)*10,seg1=whisper_full_get_segment_t1(a->ctx,s)*10;
