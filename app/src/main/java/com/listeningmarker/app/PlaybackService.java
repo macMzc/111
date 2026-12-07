@@ -22,9 +22,18 @@ public final class PlaybackService extends Service {
     private String trackId="", title="", error="";
     private int duration, storedPosition;
     private float speed=1f;
+    private CaptionTimeline captions=new CaptionTimeline(java.util.Collections.emptyList());
+    private CaptionOverlay overlay;
+    private String lastCurrent="",lastNext="";
+    private long lastPersist;
     private final AudioAttributes attributes=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
     private final BroadcastReceiver noisy=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){if(AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(i.getAction()))pause();}};
-    private final Runnable tick=new Runnable(){public void run(){if(playing())persist();handler.postDelayed(this,3000);}};
+    private final Runnable tick=new Runnable(){public void run(){
+        if(playing()&&SystemClock.elapsedRealtime()-lastPersist>=3000){persist();lastPersist=SystemClock.elapsedRealtime();}
+        CaptionTimeline.Pair p=captionPair();
+        if(!p.current.equals(lastCurrent)||!p.next.equals(lastNext)){lastCurrent=p.current;lastNext=p.next;if(foreground)publish();}
+        updateOverlay(p);handler.postDelayed(this,200);
+    }};
     public final class LocalBinder extends Binder {PlaybackService service(){return PlaybackService.this;}}
     @Override public IBinder onBind(Intent i){return binder;}
     @Override public void onCreate(){
@@ -48,6 +57,16 @@ public final class PlaybackService extends Service {
         if(Build.VERSION.SDK_INT>=33)registerReceiver(noisy,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(noisy,filter);
         handler.post(tick);
     }
+    CaptionTimeline.Pair captionPair(){return captions.at(position());}
+    int captionCount(){return captions.size();}
+    void reloadCaptions(){captions=CaptionTimeline.load(this,trackId);publish();}
+    void setOverlay(boolean enabled){getSharedPreferences("caption_settings",MODE_PRIVATE).edit().putBoolean("overlay",enabled).apply();if(!enabled&&overlay!=null)overlay.hide();else updateOverlay(captionPair());}
+    private void updateOverlay(CaptionTimeline.Pair p){
+        boolean enabled=getSharedPreferences("caption_settings",MODE_PRIVATE).getBoolean("overlay",false);
+        if(!enabled||!foreground||captions.size()==0||!android.provider.Settings.canDrawOverlays(this)){if(overlay!=null)overlay.hide();return;}
+        if(overlay==null)overlay=new CaptionOverlay(this);
+        if(!overlay.visible())overlay.show(()->setOverlay(false));overlay.update(p);
+    }
     String id(){return trackId;}
     String error(){return error;}
     boolean ready(){return ready;}
@@ -57,11 +76,11 @@ public final class PlaybackService extends Service {
     boolean playing(){try{return ready&&player!=null&&player.isPlaying();}catch(Exception e){return false;}}
     private void persist(){if(trackId.isEmpty())return;storedPosition=position();getSharedPreferences("playback_positions",MODE_PRIVATE).edit().putInt(trackId,storedPosition).apply();}
     private void abandonFocus(){if(focusHeld){focusHeld=false;audioManager.abandonAudioFocusRequest(focus);}}
-    private void leaveForeground(){if(foreground){foreground=false;stopForeground(STOP_FOREGROUND_REMOVE);}if(session!=null)session.setActive(false);stopSelf();}
+    private void leaveForeground(){if(foreground){foreground=false;stopForeground(STOP_FOREGROUND_REMOVE);}if(session!=null)session.setActive(false);if(overlay!=null)overlay.hide();stopSelf();}
     void load(String id,String name,int position){
         if(id.equals(trackId)&&player!=null){title=name;publish();return;}
         clear();
-        trackId=id;title=name;error="";
+        trackId=id;title=name;error="";captions=CaptionTimeline.load(this,id);
         storedPosition=getSharedPreferences("playback_positions",MODE_PRIVATE).getInt(id,position);
         try {
             MediaPlayer m=new MediaPlayer();player=m;m.setAudioAttributes(attributes);m.setWakeMode(this,PowerManager.PARTIAL_WAKE_LOCK);
@@ -76,7 +95,7 @@ public final class PlaybackService extends Service {
     void rename(String name){title=name;publish();}
     void clear(){
         if(!trackId.isEmpty())persist();
-        releasePlayer();leaveForeground();trackId="";title="";error="";duration=0;storedPosition=0;
+        releasePlayer();leaveForeground();trackId="";title="";error="";duration=0;storedPosition=0;captions=new CaptionTimeline(java.util.Collections.emptyList());if(overlay!=null)overlay.hide();
     }
     private void releasePlayer(){ready=false;abandonFocus();MediaPlayer p=player;player=null;if(p!=null)try{p.release();}catch(Exception ignored){}}
     void seek(int ms){if(!ready)return;int t=Math.max(0,Math.min(ms,duration));try{player.seekTo(t,MediaPlayer.SEEK_CLOSEST);storedPosition=t;getSharedPreferences("playback_positions",MODE_PRIVATE).edit().putInt(trackId,t).apply();publish();}catch(Exception ignored){}}
@@ -120,12 +139,13 @@ public final class PlaybackService extends Service {
         return START_NOT_STICKY;
     }
     private PendingIntent openApp(){return PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);}
+    private PendingIntent openCaptions(){return PendingIntent.getActivity(this,5,new Intent(this,CaptionScreenActivity.class),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);}
     private PendingIntent command(String action,int code){Intent i=new Intent(this,PlaybackService.class).setAction(action);return PendingIntent.getService(this,code,i,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);}
     private Notification notification(){
-        boolean running=playing();
+        boolean running=playing();CaptionTimeline.Pair cp=captionPair();
         return new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(title.isEmpty()?"听力题标":title).setContentText(running?"正在播放":"已暂停")
-            .setContentIntent(openApp()).setOnlyAlertOnce(true).setOngoing(running).setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentTitle(cp.current.isEmpty()?(title.isEmpty()?"听力题标":title):cp.current).setContentText(cp.next.isEmpty()?(running?"正在播放":"已暂停"):cp.next)
+            .setContentIntent(captions.size()>0?openCaptions():openApp()).setOnlyAlertOnce(true).setOngoing(running).setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_rew,"后退5秒",command(BACK,1)).build())
             .addAction(new Notification.Action.Builder(running?android.R.drawable.ic_media_pause:android.R.drawable.ic_media_play,running?"暂停":"播放",command(running?PAUSE:PLAY,2)).build())
@@ -136,11 +156,15 @@ public final class PlaybackService extends Service {
     }
     private void publish(){
         if(session==null)return;
-        session.setMetadata(new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE,title).putString(MediaMetadata.METADATA_KEY_ARTIST,"听力题标").putLong(MediaMetadata.METADATA_KEY_DURATION,duration).build());
+        CaptionTimeline.Pair cp=captionPair();lastCurrent=cp.current;lastNext=cp.next;
+        String headline=cp.current.isEmpty()?title:cp.current;
+        String sub=cp.next.isEmpty()?"听力题标":cp.next;
+        session.setMetadata(new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE,headline).putString(MediaMetadata.METADATA_KEY_ARTIST,sub).putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE,headline).putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE,sub).putLong(MediaMetadata.METADATA_KEY_DURATION,duration).build());
+        updateOverlay(cp);
         long actions=PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PAUSE|PlaybackState.ACTION_PLAY_PAUSE|PlaybackState.ACTION_SEEK_TO|PlaybackState.ACTION_STOP|PlaybackState.ACTION_SKIP_TO_PREVIOUS|PlaybackState.ACTION_SKIP_TO_NEXT;
         boolean running=playing();
         session.setPlaybackState(new PlaybackState.Builder().setActions(actions).setState(running?PlaybackState.STATE_PLAYING:ready?PlaybackState.STATE_PAUSED:PlaybackState.STATE_NONE,position(),running?speed:0f).build());
         if(foreground)getSystemService(NotificationManager.class).notify(NOTIFICATION,notification());
     }
-    @Override public void onDestroy(){handler.removeCallbacks(tick);persist();releasePlayer();try{unregisterReceiver(noisy);}catch(Exception ignored){}if(session!=null){session.setActive(false);session.release();}stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}
+    @Override public void onDestroy(){handler.removeCallbacks(tick);if(overlay!=null)overlay.hide();persist();releasePlayer();try{unregisterReceiver(noisy);}catch(Exception ignored){}if(session!=null){session.setActive(false);session.release();}stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}
 }

@@ -14,7 +14,12 @@ final class OfflineWhisper {
     static final String MODEL="ggml-base.en-q5_1.bin";
     private static final String MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"+MODEL;
     private static final String SHA="4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f";
-    private static final long MAX_MODEL=65_000_000L;
+    static final String SMALL_MODEL="ggml-small.en-q5_1.bin";
+    private static final String SMALL_SHA="bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30";
+    private final boolean small;
+    private String modelName(){return small?SMALL_MODEL:MODEL;}
+    private long modelMax(){return small?200_000_000L:65_000_000L;}
+    private long modelExpected(){return small?190_000_000L:60_000_000L;}
     private static final int RATE=16000, WINDOW=30*RATE, STEP=26*RATE;
     private static final String[] WORDS={"one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen","twenty","twenty one","twenty two","twenty three","twenty four","twenty five","twenty six","twenty seven","twenty eight","twenty nine","thirty"};
     private static final String NUM="(?:[1-9][0-9]?|twenty[ -](?:one|two|three|four|five|six|seven|eight|nine)|thirty|twenty|nineteen|eighteen|seventeen|sixteen|fifteen|fourteen|thirteen|twelve|eleven|ten|nine|eight|seven|six|five|four|three|two|one)";
@@ -23,6 +28,7 @@ final class OfflineWhisper {
     static { System.loadLibrary("listening_whisper"); }
     private static native long open(String path)throws IOException;
     private static native String[] infer(long engine,short[] pcm,int threads)throws IOException;
+    private static native String[] inferCaptions(long engine,short[] pcm,int threads)throws IOException;
     private static native void cancel(long engine);
     private static native void close(long engine);
     interface Progress {void update(String phase,int percent);}
@@ -30,16 +36,19 @@ final class OfflineWhisper {
     private final Context context;
     private volatile boolean stopped;
     private long engine=0;
-    OfflineWhisper(Context c){context=c.getApplicationContext();}
+    OfflineWhisper(Context c){this(c,false);}
+    OfflineWhisper(Context c,boolean small){context=c.getApplicationContext();this.small=small;}
     synchronized void requestCancel(){stopped=true;if(engine!=0)cancel(engine);}
     private void check()throws IOException{if(stopped)throw new IOException("已取消");}
     static File modelFile(Context c){return new File(c.getFilesDir(),MODEL);}
-    static boolean hasModel(Context c){File f=modelFile(c);return f.isFile()&&f.length()>50_000_000L&&f.length()<MAX_MODEL;}
+    static boolean hasModel(Context c){return hasModel(c,false);}
+    static boolean hasModel(Context c,boolean small){File f=new File(c.getFilesDir(),small?SMALL_MODEL:MODEL);return f.isFile()&&f.length()>(small?180_000_000L:50_000_000L)&&f.length()<(small?200_000_000L:65_000_000L);}
+    private File chosenModel(){return new File(context.getFilesDir(),modelName());}
     void download(Progress progress)throws Exception {
-        File dest=modelFile(context),tmp=new File(context.getFilesDir(),MODEL+".part");tmp.delete();
+        File dest=chosenModel(),tmp=new File(context.getFilesDir(),modelName()+".part");tmp.delete();
         HttpsURLConnection con=null;
         try {
-            URL url=new URL(MODEL_URL);
+            URL url=new URL("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"+modelName());
             for(int i=0;i<6;i++){
                 check();if(!"https".equalsIgnoreCase(url.getProtocol()))throw new IOException("非 HTTPS 下载地址");
                 con=(HttpsURLConnection)url.openConnection();con.setConnectTimeout(15000);con.setReadTimeout(20000);con.setInstanceFollowRedirects(false);
@@ -54,15 +63,52 @@ final class OfflineWhisper {
         }finally{if(con!=null)con.disconnect();tmp.delete();}
     }
     void importModel(InputStream in,Progress progress)throws Exception{
-        File dest=modelFile(context),tmp=new File(context.getFilesDir(),MODEL+".part");tmp.delete();
+        File dest=chosenModel(),tmp=new File(context.getFilesDir(),modelName()+".part");tmp.delete();
         try{copyModel(in,tmp,-1,progress);if(!tmp.renameTo(dest))throw new IOException("模型保存失败");}finally{tmp.delete();}
     }
     private void copyModel(InputStream in,File tmp,long expected,Progress p)throws Exception{
         MessageDigest digest=MessageDigest.getInstance("SHA-256");long total=0;byte[] b=new byte[65536];
-        try(OutputStream out=new BufferedOutputStream(new FileOutputStream(tmp))){int n;while((n=in.read(b))!=-1){check();total+=n;if(total>MAX_MODEL)throw new IOException("文件不是所需的 Base English 模型");out.write(b,0,n);digest.update(b,0,n);p.update("校验并保存模型", (int)Math.min(99,total*100/Math.max(1,expected>0?expected:60_000_000L)));}}
+        try(OutputStream out=new BufferedOutputStream(new FileOutputStream(tmp))){int n;while((n=in.read(b))!=-1){check();total+=n;if(total>modelMax())throw new IOException("文件不是所选英语模型");out.write(b,0,n);digest.update(b,0,n);if(total%(1024*1024)<65536)p.update("校验并保存模型", (int)Math.min(99,total*100/Math.max(1,expected>0?expected:modelExpected())));}}
         StringBuilder hash=new StringBuilder();for(byte x:digest.digest())hash.append(String.format(Locale.US,"%02x",x&255));
-        if(!SHA.equals(hash.toString()))throw new IOException("模型 SHA-256 不匹配，请重新下载指定模型");
+        if(!(small?SMALL_SHA:SHA).equals(hash.toString()))throw new IOException("模型 SHA-256 不匹配，请重新下载指定模型");
         check();p.update("模型准备完成",100);
+    }
+    CaptionTimeline transcribe(File audio,Progress p)throws Exception{
+        if(!hasModel(context,small))throw new IOException("请先准备所选英语模型");
+        File pcm=File.createTempFile("captions-",".pcm",context.getCacheDir());
+        CaptionTimeline.SentenceBuilder builder=new CaptionTimeline.SentenceBuilder();
+        try{
+            p.update("解码音频",0);decode(audio,pcm,(phase,n)->p.update("解码音频",n/10));check();
+            p.update("加载英语模型",10);
+            synchronized(this){check();engine=open(chosenModel().getAbsolutePath());}
+            long samples=pcm.length()/2;
+            try(RandomAccessFile in=new RandomAccessFile(pcm,"r")){
+                long offset=0;
+                while(offset<samples){
+                    check();int n=(int)Math.min(WINDOW,samples-offset);
+                    if(n<1600)break;
+                    in.seek(offset*2);byte[] raw=new byte[n*2];in.readFully(raw);
+                    short[] block=new short[n];ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(block);
+                    // Prefer a quiet cut in the final 8 seconds; never guess the words.
+                    int cut=n;
+                    if(offset+n<samples){
+                        int best=-1,run=0;long bestEnergy=Long.MAX_VALUE;
+                        for(int i=22*RATE;i+RATE/50<=n;i+=RATE/50){
+                            long energy=0;for(int j=i;j<i+RATE/50;j++)energy+=Math.abs((int)block[j]);
+                            if(energy<(RATE/50)*260L){run++;if(run>=20){int at=i-(run/2)*(RATE/50);if(energy<bestEnergy){best=at;bestEnergy=energy;}}}else run=0;
+                        }
+                        if(best>=22*RATE)cut=best;
+                    }
+                    long energy=0;for(int i=0;i<cut;i++)energy+=Math.abs((int)block[i]);
+                    p.update("识别字幕："+(offset/RATE/60)+" 分 "+(offset/RATE%60)+" 秒 / "+(samples/RATE/60)+" 分钟",10+(int)(offset*88/samples));
+                    if(energy>cut*100L){String[] rows=inferCaptions(engine,Arrays.copyOf(block,cut),Math.max(1,Runtime.getRuntime().availableProcessors()-2));check();builder.addRows(rows,(int)(offset*1000/RATE),cut*1000/RATE);}
+                    else builder.flush();
+                    offset+=cut;
+                }
+            }
+            CaptionTimeline timeline=builder.finish();if(timeline.size()==0)throw new IOException("未识别到字幕。可改用另一模型或导入 SRT。");
+            p.update("字幕生成完成",100);return timeline;
+        }finally{synchronized(this){if(engine!=0){close(engine);engine=0;}}pcm.delete();}
     }
     ArrayList<Candidate> recognizeCet4(File audio,Progress p)throws Exception{
         check();File pcm=File.createTempFile("cet4-",".pcm",context.getCacheDir());
