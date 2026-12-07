@@ -38,6 +38,7 @@ final class OfflineWhisper {
     private static native String[] infer(long engine,short[] pcm,int threads)throws IOException;
     private static native String[] inferCaptions(long engine,short[] pcm,int threads,boolean accurate)throws IOException;
     private static native void cancel(long engine);
+    private static native int nativeProgress(long engine);
     private static native void close(long engine);
     interface Progress {void update(String phase,int percent);}
     static class Candidate {final int question,ms;final float score;final String evidence;Candidate(int q,int t,float s,String e){question=q;ms=t;score=s;evidence=e;}}
@@ -49,6 +50,7 @@ final class OfflineWhisper {
     private volatile InputStream activeInput;
     private volatile Thread worker;
     boolean isCancelled(){return stopped;}
+    int inferenceProgress(){synchronized(engineLock){return engine==0?0:nativeProgress(engine);}}
     OfflineWhisper(Context c){this(c,false);}
     OfflineWhisper(Context c,boolean small){this(c,small?1:0);}
     OfflineWhisper(Context c,int quality){context=c.getApplicationContext();this.quality=quality;}
@@ -150,7 +152,8 @@ final class OfflineWhisper {
         }finally{activeInput=null;tmp.delete();}
     }
     void importModel(InputStream in,Progress p)throws Exception{int q=importAnyModel(in,p);if(q!=quality)throw new IOException("已成功导入 "+name(q)+"，请在字幕模型中选择对应档位。");}
-    CaptionTimeline transcribe(File audio,Progress p)throws Exception{
+    CaptionTimeline transcribe(File audio,Progress p)throws Exception{return transcribe(audio,p,true);}
+    CaptionTimeline transcribe(File audio,Progress p,boolean highAccuracy)throws Exception{
         worker=Thread.currentThread();check();if(!hasModel(context,quality))throw new IOException("请先准备所选英语模型");
         File pcm=File.createTempFile("captions-",".pcm",context.getCacheDir());
         CaptionTimeline.SentenceBuilder builder=new CaptionTimeline.SentenceBuilder();
@@ -177,8 +180,8 @@ final class OfflineWhisper {
                         if(best>=22*RATE)cut=best;
                     }
                     long energy=0;for(int i=0;i<cut;i++)energy+=Math.abs((int)block[i]);
-                    p.update("正在识别字幕（CPU 运算）："+(offset/RATE/60)+" 分 "+(offset/RATE%60)+" 秒 / "+(samples/RATE/60)+" 分钟",10+(int)(offset*88/samples));
-                    if(energy>cut*100L){String[] rows=inferCaptions(engine,Arrays.copyOf(block,cut),Math.max(1,Runtime.getRuntime().availableProcessors()-2),quality>=2);check();builder.addRows(rows,(int)(offset*1000/RATE),cut*1000/RATE);}
+                    p.update("识别 "+(offset/RATE/60)+":"+String.format(Locale.US,"%02d",offset/RATE%60)+" — "+((offset+cut)/RATE/60)+":"+String.format(Locale.US,"%02d",(offset+cut)/RATE%60)+" / "+(samples/RATE/60)+" 分钟",10+(int)(offset*88/samples));
+                    if(energy>cut*100L){String[] rows=inferCaptions(engine,Arrays.copyOf(block,cut),Math.max(1,Math.min(4,Runtime.getRuntime().availableProcessors()-2)),highAccuracy&&quality>=2);check();builder.addRows(rows,(int)(offset*1000/RATE),cut*1000/RATE);}
                     else builder.flush();
                     offset+=cut;
                 }
