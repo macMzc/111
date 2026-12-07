@@ -16,10 +16,15 @@ final class OfflineWhisper {
     private static final String SHA="4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f";
     static final String SMALL_MODEL="ggml-small.en-q5_1.bin";
     private static final String SMALL_SHA="bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30";
-    private final boolean small;
-    private String modelName(){return small?SMALL_MODEL:MODEL;}
-    private long modelMax(){return small?200_000_000L:65_000_000L;}
-    private long modelExpected(){return small?190_000_000L:60_000_000L;}
+    static final String MEDIUM_MODEL="ggml-medium.en-q5_0.bin", LARGE_MODEL="ggml-large-v3-q5_0.bin";
+    private static final String MEDIUM_SHA="76733e26ad8fe1c7a5bf7531a9d41917b2adc0f20f2e4f5531688a8c6cd88eb0", LARGE_SHA="d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1";
+    private final int quality;
+    static String name(int q){return q==3?LARGE_MODEL:q==2?MEDIUM_MODEL:q==1?SMALL_MODEL:MODEL;}
+    static long expected(int q){return q==3?1_080_000_000L:q==2?539_000_000L:q==1?190_000_000L:60_000_000L;}
+    private String modelHash(){return quality==3?LARGE_SHA:quality==2?MEDIUM_SHA:quality==1?SMALL_SHA:SHA;}
+    private String modelName(){return name(quality);}
+    private long modelMax(){return expected(quality)+30_000_000L;}
+    private long modelExpected(){return expected(quality);}
     private static final int RATE=16000, WINDOW=30*RATE, STEP=26*RATE;
     private static final String[] WORDS={"one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen","twenty","twenty one","twenty two","twenty three","twenty four","twenty five","twenty six","twenty seven","twenty eight","twenty nine","thirty"};
     private static final String NUM="(?:[1-9][0-9]?|twenty[ -](?:one|two|three|four|five|six|seven|eight|nine)|thirty|twenty|nineteen|eighteen|seventeen|sixteen|fifteen|fourteen|thirteen|twelve|eleven|ten|nine|eight|seven|six|five|four|three|two|one)";
@@ -28,7 +33,7 @@ final class OfflineWhisper {
     static { System.loadLibrary("listening_whisper"); }
     private static native long open(String path)throws IOException;
     private static native String[] infer(long engine,short[] pcm,int threads)throws IOException;
-    private static native String[] inferCaptions(long engine,short[] pcm,int threads)throws IOException;
+    private static native String[] inferCaptions(long engine,short[] pcm,int threads,boolean accurate)throws IOException;
     private static native void cancel(long engine);
     private static native void close(long engine);
     interface Progress {void update(String phase,int percent);}
@@ -37,12 +42,14 @@ final class OfflineWhisper {
     private volatile boolean stopped;
     private long engine=0;
     OfflineWhisper(Context c){this(c,false);}
-    OfflineWhisper(Context c,boolean small){context=c.getApplicationContext();this.small=small;}
+    OfflineWhisper(Context c,boolean small){this(c,small?1:0);}
+    OfflineWhisper(Context c,int quality){context=c.getApplicationContext();this.quality=quality;}
     synchronized void requestCancel(){stopped=true;if(engine!=0)cancel(engine);}
     private void check()throws IOException{if(stopped)throw new IOException("已取消");}
     static File modelFile(Context c){return new File(c.getFilesDir(),MODEL);}
     static boolean hasModel(Context c){return hasModel(c,false);}
-    static boolean hasModel(Context c,boolean small){File f=new File(c.getFilesDir(),small?SMALL_MODEL:MODEL);return f.isFile()&&f.length()>(small?180_000_000L:50_000_000L)&&f.length()<(small?200_000_000L:65_000_000L);}
+    static boolean hasModel(Context c,boolean small){return hasModel(c,small?1:0);}
+    static boolean hasModel(Context c,int q){File f=new File(c.getFilesDir(),name(q));return f.isFile()&&Math.abs(f.length()-expected(q))<25_000_000L;}
     private File chosenModel(){return new File(context.getFilesDir(),modelName());}
     void download(Progress progress)throws Exception {
         File dest=chosenModel(),tmp=new File(context.getFilesDir(),modelName()+".part");tmp.delete();
@@ -70,11 +77,11 @@ final class OfflineWhisper {
         MessageDigest digest=MessageDigest.getInstance("SHA-256");long total=0;byte[] b=new byte[65536];
         try(OutputStream out=new BufferedOutputStream(new FileOutputStream(tmp))){int n;while((n=in.read(b))!=-1){check();total+=n;if(total>modelMax())throw new IOException("文件不是所选英语模型");out.write(b,0,n);digest.update(b,0,n);if(total%(1024*1024)<65536)p.update("校验并保存模型", (int)Math.min(99,total*100/Math.max(1,expected>0?expected:modelExpected())));}}
         StringBuilder hash=new StringBuilder();for(byte x:digest.digest())hash.append(String.format(Locale.US,"%02x",x&255));
-        if(!(small?SMALL_SHA:SHA).equals(hash.toString()))throw new IOException("模型 SHA-256 不匹配，请重新下载指定模型");
+        if(!modelHash().equals(hash.toString()))throw new IOException("模型 SHA-256 不匹配，请重新下载指定模型");
         check();p.update("模型准备完成",100);
     }
     CaptionTimeline transcribe(File audio,Progress p)throws Exception{
-        if(!hasModel(context,small))throw new IOException("请先准备所选英语模型");
+        if(!hasModel(context,quality))throw new IOException("请先准备所选英语模型");
         File pcm=File.createTempFile("captions-",".pcm",context.getCacheDir());
         CaptionTimeline.SentenceBuilder builder=new CaptionTimeline.SentenceBuilder();
         try{
@@ -101,7 +108,7 @@ final class OfflineWhisper {
                     }
                     long energy=0;for(int i=0;i<cut;i++)energy+=Math.abs((int)block[i]);
                     p.update("识别字幕："+(offset/RATE/60)+" 分 "+(offset/RATE%60)+" 秒 / "+(samples/RATE/60)+" 分钟",10+(int)(offset*88/samples));
-                    if(energy>cut*100L){String[] rows=inferCaptions(engine,Arrays.copyOf(block,cut),Math.max(1,Runtime.getRuntime().availableProcessors()-2));check();builder.addRows(rows,(int)(offset*1000/RATE),cut*1000/RATE);}
+                    if(energy>cut*100L){String[] rows=inferCaptions(engine,Arrays.copyOf(block,cut),Math.max(1,Runtime.getRuntime().availableProcessors()-2),quality>=2);check();builder.addRows(rows,(int)(offset*1000/RATE),cut*1000/RATE);}
                     else builder.flush();
                     offset+=cut;
                 }
