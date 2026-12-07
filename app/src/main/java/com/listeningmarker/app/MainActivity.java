@@ -18,7 +18,7 @@ import java.util.*;
 
 public class MainActivity extends Activity {
     private final int BG=0xfff2f5f5, WHITE=0xffffffff, INK=0xff172e2c, MUTED=0xff647873, GREEN=0xff17675e, PALE=0xffe4f1ed, GOLD=0xffb87822;
-    private TextView currentCaption,nextCaption;private int captionQuality=2;private boolean preferMirror=true,generateAfterModel=true;private String pendingCaptionTrack="";
+    private TextView currentCaption,nextCaption;private int captionQuality=1;private boolean preferMirror=true,generateAfterModel=true;private String pendingCaptionTrack="";
     private OfflineWhisper offlineJob; private boolean offlineBusy=false; private android.net.Uri modelImportUri;
     private final ArrayList<Track> tracks=new ArrayList<>();
     private final Handler handler=new Handler(Looper.getMainLooper());
@@ -76,7 +76,7 @@ public class MainActivity extends Activity {
         return n>0?String.format(Locale.US,"已下载 %.1f MB，可继续",n/1_000_000.0):"未安装";
     }
     private void modelManager(){
-        if(offlineBusy){toast("已有任务正在运行");return;}
+        if(offlineBusy){toast("上一个任务仍在运行或清理，请稍后再试");return;}
         String[] labels=new String[4];String[] names={"Base English · 60 MB","Small English · 190 MB","Medium English · 539 MB","Large V3 · 1.08 GB"};
         for(int i=0;i<4;i++)labels[i]=names[i]+"\n"+modelStatus(i);
         new AlertDialog.Builder(this).setTitle("离线模型管理").setItems(labels,(d,w)->{captionQuality=w;generateAfterModel=false;modelOptions();}).setNeutralButton("导入已有模型",(d,w)->{generateAfterModel=false;pickModel();}).setNegativeButton("关闭",null).show();
@@ -98,8 +98,8 @@ public class MainActivity extends Activity {
         try{
             OfflineWhisper job=new OfflineWhisper(this,quality);offlineJob=job;offlineBusy=true;ProgressDialog d=offlineProgress(uri==null?"下载离线模型":"导入离线模型",job);
             if(uri==null)d.getButton(DialogInterface.BUTTON_NEGATIVE).setText("暂停");
-            new Thread(()->{String error=null;int actual=quality;try{OfflineWhisper.Progress p=(phase,n)->runOnUiThread(()->{if(d.isShowing()){d.setMessage(phase);d.setProgress(n);}});if(uri==null)job.download(p,mirror);else try(InputStream in=getContentResolver().openInputStream(uri)){if(in==null)throw new IOException("无法读取模型");actual=job.importAnyModel(in,p);}}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
-                final String msg=error;final int imported=actual;runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;d.dismiss();if(msg==null){captionQuality=imported;toast("已准备 "+OfflineWhisper.name(imported));if(autoStart&&ready&&current!=null)startCaptionTranscription();else modelManager();}else new AlertDialog.Builder(this).setTitle("模型准备未完成").setMessage(msg+(uri==null?"\n已下载分片将保留（如果文件校验失败则清除）。":"\n请确认文件为支持的 GGML 量化模型。")).setPositiveButton("继续/重试",(a,b)->modelOptions()).setNeutralButton("导入已有文件",(a,b)->pickModel()).setNegativeButton("关闭",null).show();});}).start();
+            new Thread(()->{String error=null;int actual=quality;try{OfflineWhisper.Progress p=(phase,n)->runOnUiThread(()->{if(d.isShowing()&&!job.isCancelled()){d.setMessage(phase);d.setProgress(n);}});if(uri==null)job.download(p,mirror);else try(InputStream in=getContentResolver().openInputStream(uri)){if(in==null)throw new IOException("无法读取模型");actual=job.importAnyModel(in,p);}}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
+                final String msg=error;final int imported=actual;runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;d.dismiss();if(job.isCancelled()){toast("后台任务已停止");return;}if(msg==null){captionQuality=imported;toast("已准备 "+OfflineWhisper.name(imported));new AlertDialog.Builder(this).setTitle("模型安装成功").setMessage(OfflineWhisper.name(imported)+"\n文件校验已通过。模型尚未加载到内存；识别与下载分开执行，避免下载完成后突然进入重计算。").setPositiveButton(autoStart&&ready&&current!=null?"生成字幕":"完成",(a,b)->{if(autoStart&&ready&&current!=null)startCaptionTranscription();}).setNeutralButton("模型管理",(a,b)->modelManager()).show();}else new AlertDialog.Builder(this).setTitle("模型准备未完成").setMessage(msg+(uri==null?"\n已下载分片将保留（如果文件校验失败则清除）。":"\n请确认文件为支持的 GGML 量化模型。")).setPositiveButton("继续/重试",(a,b)->modelOptions()).setNeutralButton("导入已有文件",(a,b)->pickModel()).setNegativeButton("关闭",null).show();});}).start();
         }catch(Throwable e){offlineBusy=false;offlineJob=null;toast("无法启动模型准备："+e.getMessage());}
     }
     private void scanReference(Intent data){
@@ -138,13 +138,13 @@ public class MainActivity extends Activity {
             });}).start();
     }
     private void startCaptionTranscription(){
-        if(offlineBusy||!ready||current==null)return;final Track target=current;final int chosen=captionQuality;
+        if(offlineBusy){toast("上一个任务仍在安全清理，请稍后再开始识别");return;}if(!ready||current==null)return;final Track target=current;final int chosen=captionQuality;
         new AlertDialog.Builder(this).setTitle("生成/重新扫描逐句英文字幕").setMessage("本机识别完整音频。大型模型可能耗时、发热或超出可用内存。请保持 App 在前台。已有字幕将在新结果确认后才替换。")
             .setPositiveButton("开始",(a,b)->{
                 if(playing()&&playback!=null)playback.pause();
                 OfflineWhisper job=new OfflineWhisper(this,chosen);offlineJob=job;offlineBusy=true;getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);ProgressDialog d=offlineProgress("离线扫描音频字幕",job);
-                new Thread(()->{String error=null;CaptionTimeline generated=null;try{generated=job.transcribe(new File(getFilesDir(),target.id+".audio"),(phase,n)->runOnUiThread(()->{if(d.isShowing()){d.setMessage(phase);d.setProgress(n);}}));}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
-                    final String msg=error;final CaptionTimeline fresh=generated;runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);d.dismiss();if(msg!=null){new AlertDialog.Builder(this).setTitle("字幕生成未完成").setMessage(msg+"\n可选用较小模型或导入 SRT。").setPositiveButton("关闭",null).show();return;}if(current!=target||fresh==null)return;reviewRescan(target,fresh);});}).start();
+                new Thread(()->{String error=null;CaptionTimeline generated=null;try{generated=job.transcribe(new File(getFilesDir(),target.id+".audio"),(phase,n)->runOnUiThread(()->{if(d.isShowing()&&!job.isCancelled()){d.setMessage(phase);d.setProgress(n);}}));}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
+                    final String msg=error;final CaptionTimeline fresh=generated;runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);d.dismiss();if(job.isCancelled()){toast("后台任务已停止");return;}if(msg!=null){new AlertDialog.Builder(this).setTitle("字幕生成未完成").setMessage(msg+"\n可选用较小模型或导入 SRT。").setPositiveButton("关闭",null).show();return;}if(current!=target||fresh==null)return;reviewRescan(target,fresh);});}).start();
             }).setNegativeButton("取消",null).show();
     }
     private void reviewRescan(Track target,CaptionTimeline fresh){
@@ -197,15 +197,20 @@ public class MainActivity extends Activity {
         }catch(Throwable e){toast("离线识别组件无法加载："+e.getClass().getSimpleName());}
     }
     private ProgressDialog offlineProgress(String title,OfflineWhisper job){
-        ProgressDialog d=new ProgressDialog(this);d.setTitle(title);d.setMessage("正在准备");d.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);d.setMax(100);d.setCancelable(false);d.setButton(DialogInterface.BUTTON_NEGATIVE,"取消",(a,b)->job.requestCancel());d.show();
-        d.getButton(DialogInterface.BUTTON_NEGATIVE).setOnClickListener(v->{job.requestCancel();d.getButton(DialogInterface.BUTTON_NEGATIVE).setEnabled(false);d.setMessage("正在停止…");});return d;
+        ProgressDialog d=new ProgressDialog(this);d.setTitle(title);d.setMessage("正在准备");d.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);d.setMax(100);d.setCancelable(true);d.setCanceledOnTouchOutside(false);
+        Runnable stop=()->{if(job.isCancelled())return;job.requestCancel();d.dismiss();getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);toast("已请求停止，界面可继续使用。后台清理结束后可开始新识别。");};
+        d.setOnCancelListener(x->stop.run());d.setButton(DialogInterface.BUTTON_NEGATIVE,"取消",(a,b)->stop.run());d.show();
+        d.getButton(DialogInterface.BUTTON_NEGATIVE).setOnClickListener(v->stop.run());
+        final long began=SystemClock.elapsedRealtime();
+        Runnable timer=new Runnable(){public void run(){if(!d.isShowing()||job.isCancelled()||isDestroyed())return;long sec=(SystemClock.elapsedRealtime()-began)/1000;d.setTitle(title+" · "+(sec/60)+":"+String.format(Locale.US,"%02d",sec%60));handler.postDelayed(this,1000);}};
+        handler.postDelayed(timer,1000);return d;
     }
     private void prepareModel(Uri uri){
         if(offlineBusy)return;
         try{
             OfflineWhisper job=new OfflineWhisper(this);offlineJob=job;offlineBusy=true;ProgressDialog d=offlineProgress("准备 Whisper 模型",job);
-            new Thread(()->{String error=null;try{OfflineWhisper.Progress p=(phase,n)->runOnUiThread(()->{if(d.isShowing()){d.setMessage(phase);d.setProgress(n);}});if(uri==null)job.download(p);else try(InputStream in=getContentResolver().openInputStream(uri)){if(in==null)throw new IOException("无法读取模型");job.importModel(in,p);}}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
-                final String msg=error;runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;d.dismiss();if(msg==null){new AlertDialog.Builder(this).setTitle("模型已准备好").setMessage("以后无需联网。现在可以自动识别音频题号。").setPositiveButton("继续",(a,b)->offlineMenu()).setNegativeButton("关闭",null).show();}else new AlertDialog.Builder(this).setTitle("模型准备未完成").setMessage(msg+"\n可重试或手动下载指定模型：\nhttps://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin").setPositiveButton("关闭",null).show();});}).start();
+            new Thread(()->{String error=null;try{OfflineWhisper.Progress p=(phase,n)->runOnUiThread(()->{if(d.isShowing()&&!job.isCancelled()){d.setMessage(phase);d.setProgress(n);}});if(uri==null)job.download(p);else try(InputStream in=getContentResolver().openInputStream(uri)){if(in==null)throw new IOException("无法读取模型");job.importModel(in,p);}}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
+                final String msg=error;runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;d.dismiss();if(job.isCancelled()){toast("后台任务已停止");return;}if(msg==null){new AlertDialog.Builder(this).setTitle("模型已准备好").setMessage("以后无需联网。现在可以自动识别音频题号。").setPositiveButton("继续",(a,b)->offlineMenu()).setNegativeButton("关闭",null).show();}else new AlertDialog.Builder(this).setTitle("模型准备未完成").setMessage(msg+"\n可重试或手动下载指定模型：\nhttps://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin").setPositiveButton("关闭",null).show();});}).start();
         }catch(Throwable e){offlineBusy=false;offlineJob=null;toast("无法启动模型准备");}
     }
     private String sectionLabel(int i){return "Section "+(char)('A'+i);}
@@ -224,9 +229,9 @@ public class MainActivity extends Activity {
         if(playing()&&playback!=null)playback.pause();
         OfflineWhisper job=new OfflineWhisper(this);offlineJob=job;offlineBusy=true;getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);ProgressDialog d=offlineProgress(fast?"四级极速分题":"Whisper 语音识别",job);
         new Thread(()->{ArrayList<OfflineWhisper.Candidate> results=null;String error=null;
-            try{File audio=new File(getFilesDir(),target.id+".audio");OfflineWhisper.Progress progress=(phase,n)->runOnUiThread(()->{if(d.isShowing()){d.setMessage(phase);d.setProgress(n);}});results=fast?job.recognizeCet4(audio,progress):job.recognize(audio,progress);}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
+            try{File audio=new File(getFilesDir(),target.id+".audio");OfflineWhisper.Progress progress=(phase,n)->runOnUiThread(()->{if(d.isShowing()&&!job.isCancelled()){d.setMessage(phase);d.setProgress(n);}});results=fast?job.recognizeCet4(audio,progress):job.recognize(audio,progress);}catch(Throwable e){error=e.getMessage()==null?e.toString():e.getMessage();}
             final ArrayList<OfflineWhisper.Candidate> list=results;final String msg=error;
-            runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);d.dismiss();
+            runOnUiThread(()->{offlineBusy=false;offlineJob=null;if(isFinishing()||isDestroyed())return;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);d.dismiss();if(job.isCancelled()){toast("后台任务已停止");return;}
                 if(msg!=null){new AlertDialog.Builder(this).setTitle("识别未完成").setMessage(msg).setPositiveButton("关闭",null).show();return;}
                 if(current!=target||!ready)return;ArrayList<Mark> incoming=new ArrayList<>();StringBuilder preview=new StringBuilder();HashSet<Integer> usedTimes=new HashSet<>();
                 if(list!=null)for(OfflineWhisper.Candidate c:list){if(c.ms<0||c.ms>=max)continue;String label=candidateLabel(c.question);if(c.question>0&&!usedTimes.add(c.ms))continue;incoming.add(new Mark(c.ms,label));preview.append(label).append("  ").append(time(c.ms)).append("\n").append(c.evidence).append("\n\n");}for(int i=0;i<3;i++){String label=sectionLabel(i);boolean found=false;for(Mark mark:incoming)if(label.equals(mark.label))found=true;if(!found)preview.append(label).append("：未确定，请手动定位\n");}
@@ -300,5 +305,5 @@ public class MainActivity extends Activity {
     private void save(){try{JSONArray a=new JSONArray();for(Track t:tracks){JSONObject o=new JSONObject();o.put("id",t.id);o.put("name",t.name);o.put("pos",t.pos);JSONArray ms=new JSONArray();for(Mark m:t.marks){JSONObject j=new JSONObject();j.put("ms",m.ms);j.put("label",m.label);ms.put(j);}o.put("marks",ms);a.put(o);}getSharedPreferences("library",MODE_PRIVATE).edit().putString("tracks",a.toString()).putString("selected",selected).apply();}catch(Exception ignored){}}
     private void load(){try{android.content.SharedPreferences p=getSharedPreferences("library",MODE_PRIVATE);selected=p.getString("selected","");JSONArray a=new JSONArray(p.getString("tracks","[]"));for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);Track t=new Track(o.getString("id"),o.getString("name"));if(!new File(getFilesDir(),t.id+".audio").isFile())continue;t.pos=o.optInt("pos",0);JSONArray ms=o.optJSONArray("marks");if(ms!=null)for(int j=0;j<ms.length();j++){JSONObject m=ms.getJSONObject(j);t.marks.add(new Mark(m.getInt("ms"),m.getString("label")));}t.marks.sort(Comparator.comparingInt(m->m.ms));tracks.add(t);}}catch(Exception ignored){}}
     @Override protected void onPause(){super.onPause();if(current!=null&&ready){current.pos=pos();save();}}
-    @Override protected void onDestroy(){if(offlineJob!=null)offlineJob.requestCancel();handler.removeCallbacks(tick);if(current!=null&&ready){current.pos=pos();save();}if(bound){unbindService(connection);bound=false;}playback=null;super.onDestroy();}
+    @Override protected void onDestroy(){if(offlineJob!=null&&!offlineJob.isCancelled())offlineJob.requestCancel();handler.removeCallbacks(tick);if(current!=null&&ready){current.pos=pos();save();}if(bound){unbindService(connection);bound=false;}playback=null;super.onDestroy();}
 }
