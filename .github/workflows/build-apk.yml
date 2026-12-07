@@ -30,8 +30,12 @@ jobs:
           mkdir -p /tmp/cet4-test
           javac -d /tmp/cet4-test app/src/main/java/com/listeningmarker/app/Cet4Pauses.java tests/Cet4PausesTest.java
           java -cp /tmp/cet4-test com.listeningmarker.app.Cet4PausesTest
+      - name: Test reference matching
+        run: |
+          javac -d /tmp/cet4-test app/src/main/java/com/listeningmarker/app/ReferenceMatch.java tests/ReferenceMatchTest.java
+          java -cp /tmp/cet4-test com.listeningmarker.app.ReferenceMatchTest
       - run: gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: ListeningMarker-v24-APK
+          name: ListeningMarker-v25-APK
           path: app/build/outputs/apk/debug/app-debug.apk
