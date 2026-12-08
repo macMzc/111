@@ -25,6 +25,7 @@ final class CaptionTimeline {
     }
     int size(){return cues.size();}
     ArrayList<Cue> snapshot(){return new ArrayList<>(cues);}
+    int activeIndex(int ms){int lo=0,hi=cues.size();while(lo<hi){int mid=(lo+hi)>>>1;if(cues.get(mid).start<=ms)lo=mid+1;else hi=mid;}int i=lo-1;return i>=0&&ms<cues.get(i).end?i:-1;}
     Pair at(int ms){
         int lo=0,hi=cues.size();
         while(lo<hi){int mid=(lo+hi)>>>1;if(cues.get(mid).start<=ms)lo=mid+1;else hi=mid;}
@@ -78,11 +79,11 @@ final class CaptionTimeline {
         private boolean terminal(){String s=sentence.toString().trim();return END.matcher(s).matches()&&!ABBR.matcher(s).matches();}
         void token(String text,int t0,int t1){
             if(text==null||text.trim().isEmpty())return;
-            if(sentence.length()>0&&t0>=0&&(t0-end>1500||(terminal()&&(Character.isWhitespace(text.charAt(0))||Character.isUpperCase(text.charAt(0))))||sentence.length()>280))flush();
+            if(sentence.length()>0&&t0>=0&&(t0-end>1500||(terminal()&&(Character.isWhitespace(text.charAt(0))||Character.isUpperCase(text.charAt(0))))||(sentence.length()>170&&Character.isWhitespace(text.charAt(0)))))flush();
             if(start<0)start=Math.max(0,t0);
             sentence.append(text);end=Math.max(end,Math.max(t0+20,t1));
         }
-        void segmentBoundary(){if(terminal()||sentence.length()>220)flush();}
+        void segmentBoundary(){if(terminal()||sentence.length()>140)flush();}
         void flush(){
             String t=sentence.toString().trim().replaceAll("\\s+"," ");
             if(!t.isEmpty()&&start>=0&&end>start)out.add(new Cue(start,end,t));

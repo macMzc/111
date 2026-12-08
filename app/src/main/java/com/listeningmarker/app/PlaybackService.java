@@ -58,6 +58,7 @@ public final class PlaybackService extends Service {
         handler.post(tick);
     }
     CaptionTimeline.Pair captionPair(){return captions.at(position());}
+    CaptionTimeline timeline(){return captions;}
     int captionCount(){return captions.size();}
     void reloadCaptions(){captions=CaptionTimeline.load(this,trackId);publish();}
     void setOverlay(boolean enabled){getSharedPreferences("caption_settings",MODE_PRIVATE).edit().putBoolean("overlay",enabled).apply();if(!enabled&&overlay!=null)overlay.hide();else updateOverlay(captionPair());}
@@ -65,7 +66,7 @@ public final class PlaybackService extends Service {
         boolean enabled=getSharedPreferences("caption_settings",MODE_PRIVATE).getBoolean("overlay",false);
         if(!enabled||!foreground||captions.size()==0||!android.provider.Settings.canDrawOverlays(this)){if(overlay!=null)overlay.hide();return;}
         if(overlay==null)overlay=new CaptionOverlay(this);
-        if(!overlay.visible())overlay.show(()->setOverlay(false));overlay.update(p);
+        if(!overlay.visible())overlay.show(()->setOverlay(false),this::seek);overlay.update(captions,position());
     }
     String id(){return trackId;}
     String error(){return error;}
@@ -159,6 +160,7 @@ public final class PlaybackService extends Service {
         CaptionTimeline.Pair cp=captionPair();lastCurrent=cp.current;lastNext=cp.next;
         String headline=cp.current.isEmpty()?title:cp.current;
         String sub=cp.next.isEmpty()?"听力题标":cp.next;
+        session.setSessionActivity(captions.size()>0?openCaptions():openApp());
         session.setMetadata(new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE,headline).putString(MediaMetadata.METADATA_KEY_ARTIST,sub).putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE,headline).putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE,sub).putLong(MediaMetadata.METADATA_KEY_DURATION,duration).build());
         updateOverlay(cp);
         long actions=PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PAUSE|PlaybackState.ACTION_PLAY_PAUSE|PlaybackState.ACTION_SEEK_TO|PlaybackState.ACTION_STOP|PlaybackState.ACTION_SKIP_TO_PREVIOUS|PlaybackState.ACTION_SKIP_TO_NEXT;
