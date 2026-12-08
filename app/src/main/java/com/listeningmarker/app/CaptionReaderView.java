@@ -13,7 +13,8 @@ final class CaptionReaderView extends LinearLayout{
     private IntConsumer seek;
     private int transparency=0;
     void setTransparency(int mode){transparency=mode;applyTheme();}
-    private int ink,muted,highlight,bg,accent;
+    private int ink,muted,highlight,bg,accent;private int overlayMode=-1;
+    void setOverlayMode(int mode){overlayMode=mode;applyTheme();}
     CaptionReaderView(Context c){
         super(c);setOrientation(VERTICAL);
         scroll=new ScrollView(c);scroll.setFillViewport(true);
@@ -44,6 +45,6 @@ final class CaptionReaderView extends LinearLayout{
         }
         highlight(t.activeIndex(ms));
     }
-    private void paint(int i,boolean on){if(i<0||i>=views.size())return;TextView v=views.get(i);v.setTextColor(on?accent:ink);v.setShadowLayer(transparency==0?0:3,0,1,0xff000000);v.setBackgroundColor(on&&transparency==0?highlight:android.graphics.Color.TRANSPARENT);v.setTypeface(Typeface.DEFAULT,Typeface.NORMAL);}
-    private void highlight(int i){if(i==active)return;paint(active,false);active=i;paint(i,true);if(follow&&i>=0&&i<views.size()){TextView v=views.get(i);scroll.post(()->{if(follow&&active==i)scroll.scrollTo(0,Math.max(0,v.getTop()-scroll.getHeight()/3));});}}
+    private void paint(int i,boolean on){if(i<0||i>=views.size())return;TextView v=views.get(i);v.setTextColor(on?accent:ink);v.setShadowLayer(transparency==0?0:3,0,1,0xff000000);v.setBackgroundColor(on&&transparency==0?highlight:android.graphics.Color.TRANSPARENT);v.setTypeface(Typeface.DEFAULT,Typeface.NORMAL);if(overlayMode>=0)v.setShadowLayer(dp(2),0,dp(1),0xff000000);}
+    private void highlight(int i){if(i==active)return;paint(active,false);active=i;paint(i,true);if(follow&&i>=0&&i<views.size()){TextView v=views.get(i);scroll.post(()->{if(follow&&active==i)scroll.scrollTo(0,Math.max(0,v.getTop()-(scroll.getHeight()-v.getHeight())/2));});}}
 }

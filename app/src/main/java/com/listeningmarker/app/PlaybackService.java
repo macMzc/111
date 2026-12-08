@@ -57,6 +57,15 @@ public final class PlaybackService extends Service {
         if(Build.VERSION.SDK_INT>=33)registerReceiver(noisy,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(noisy,filter);
         handler.post(tick);
     }
+    private int sentenceTarget=-1;
+    void jumpSentence(int delta){
+        java.util.ArrayList<CaptionTimeline.Cue> list=captions.snapshot();
+        if(list.isEmpty()||!ready)return;
+        int i=sentenceTarget;
+        if(i<0){i=0;int ms=captionPosition();while(i+1<list.size()&&list.get(i+1).start<=ms)i++;}
+        i=Math.max(0,Math.min(list.size()-1,i+delta));
+        seek(list.get(i).start);sentenceTarget=i;
+    }
     int captionPosition(){return Math.min(duration,position()+(playing()?500:0));}
     CaptionTimeline.Pair captionPair(){return captions.at(captionPosition());}
     CaptionTimeline timeline(){return captions;}
@@ -101,7 +110,7 @@ public final class PlaybackService extends Service {
             m.setOnPreparedListener(p->{if(player!=p)return;ready=true;duration=p.getDuration();seek(storedPosition);publish();});
             m.setOnCompletionListener(p->{if(player!=p)return;storedPosition=duration;persist();abandonFocus();publish();leaveForeground();});
             m.setOnErrorListener((p,w,e)->{if(player==p){error="无法播放此音频";releasePlayer();leaveForeground();}return true;});
-            m.setOnSeekCompleteListener(p->{if(player==p){persist();publish();}});
+            m.setOnSeekCompleteListener(p->{if(player==p){sentenceTarget=-1;persist();publish();}});
             m.prepareAsync();
         }catch(Exception e){error="无法读取音频";releasePlayer();leaveForeground();}
     }
@@ -111,7 +120,7 @@ public final class PlaybackService extends Service {
         releasePlayer();leaveForeground();trackId="";title="";error="";duration=0;storedPosition=0;captions=new CaptionTimeline(java.util.Collections.emptyList());if(overlay!=null)overlay.hide();
     }
     private void releasePlayer(){ready=false;abandonFocus();MediaPlayer p=player;player=null;if(p!=null)try{p.release();}catch(Exception ignored){}}
-    void seek(int ms){if(!ready)return;int t=Math.max(0,Math.min(ms,duration));try{player.seekTo(t,MediaPlayer.SEEK_CLOSEST);storedPosition=t;getSharedPreferences("playback_positions",MODE_PRIVATE).edit().putInt(trackId,t).apply();publish();}catch(Exception ignored){}}
+    void seek(int ms){sentenceTarget=-1;if(!ready)return;int t=Math.max(0,Math.min(ms,duration));try{player.seekTo(t,MediaPlayer.SEEK_CLOSEST);storedPosition=t;getSharedPreferences("playback_positions",MODE_PRIVATE).edit().putInt(trackId,t).apply();publish();}catch(Exception ignored){}}
     void setSpeed(float v){speed=v;if(playing())try{player.setPlaybackParams(player.getPlaybackParams().setSpeed(v));}catch(Exception ignored){}publish();}
     void requestPlay(){
         if(!ready)return;

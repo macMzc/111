@@ -7,7 +7,7 @@ android {
   applicationId 'com.listeningmarker.app.v28'
   minSdk 26
   targetSdk 34
-  versionCode 13
+  versionCode 14
   versionName '3.0'
   ndk { abiFilters 'arm64-v8a' }
   externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static'; cppFlags '-std=c++17' } }
