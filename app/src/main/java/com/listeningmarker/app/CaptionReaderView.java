@@ -11,6 +11,8 @@ final class CaptionReaderView extends LinearLayout{
     private final ArrayList<TextView> views=new ArrayList<>();
     private CaptionTimeline timeline;private int active=-2,theme=0,font=22;private boolean follow=true;
     private IntConsumer seek;
+    private int transparency=0;
+    void setTransparency(int mode){transparency=mode;applyTheme();}
     private int ink,muted,highlight,bg,accent;
     CaptionReaderView(Context c){
         super(c);setOrientation(VERTICAL);
@@ -28,7 +30,7 @@ final class CaptionReaderView extends LinearLayout{
         bg=theme==0?0xff092f80:theme==1?0xfff3ecd9:0xff17191c;
         ink=theme==1?0xff514b3e:0xffe0e8f7;muted=theme==1?0xff807967:0xff9fb4d4;
         highlight=theme==1?0xffd9e4bf:theme==0?0xff2455a2:0xff303d34;accent=theme==1?0xff295b29:0xffc9ffb8;
-        setBackgroundColor(bg);for(int i=0;i<views.size();i++)paint(i,i==active);
+        setBackgroundColor(transparency==0?bg:transparency==1?(bg & 0x00ffffff)|0x66000000:0);for(int i=0;i<views.size();i++)paint(i,i==active);
     }
     void update(CaptionTimeline t,int ms){
         if(t!=timeline){timeline=t;lines.removeAllViews();views.clear();active=-2;
@@ -42,6 +44,6 @@ final class CaptionReaderView extends LinearLayout{
         }
         highlight(t.activeIndex(ms));
     }
-    private void paint(int i,boolean on){if(i<0||i>=views.size())return;TextView v=views.get(i);v.setTextColor(on?accent:ink);v.setBackgroundColor(on?highlight:android.graphics.Color.TRANSPARENT);v.setTypeface(Typeface.DEFAULT,Typeface.NORMAL);}
+    private void paint(int i,boolean on){if(i<0||i>=views.size())return;TextView v=views.get(i);v.setTextColor(on?accent:ink);v.setShadowLayer(transparency==0?0:3,0,1,0xff000000);v.setBackgroundColor(on&&transparency==0?highlight:android.graphics.Color.TRANSPARENT);v.setTypeface(Typeface.DEFAULT,Typeface.NORMAL);}
     private void highlight(int i){if(i==active)return;paint(active,false);active=i;paint(i,true);if(follow&&i>=0&&i<views.size()){TextView v=views.get(i);scroll.post(()->{if(follow&&active==i)scroll.scrollTo(0,Math.max(0,v.getTop()-scroll.getHeight()/3));});}}
 }

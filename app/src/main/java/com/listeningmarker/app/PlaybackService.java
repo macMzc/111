@@ -69,7 +69,16 @@ public final class PlaybackService extends Service {
         boolean enabled=getSharedPreferences("caption_settings",MODE_PRIVATE).getBoolean("overlay",false);
         if(!enabled||!foreground||captions.size()==0||!android.provider.Settings.canDrawOverlays(this)){if(overlay!=null)overlay.hide();return;}
         if(overlay==null)overlay=new CaptionOverlay(this);
-        if(!overlay.visible())overlay.show(()->setOverlay(false),this::seek);overlay.update(captions,captionPosition());
+        if(!overlay.visible())overlay.show(()->setOverlay(false),this::seek,this::jumpCaption);overlay.update(captions,captionPosition());
+    }
+    private int jumpIndex=-1;private long lastJump;
+    void jumpCaption(int delta){
+        java.util.ArrayList<CaptionTimeline.Cue> cues=captions.snapshot();if(cues.isEmpty())return;
+        int pos=captionPosition(),i=0;
+        while(i+1<cues.size()&&cues.get(i+1).start<=pos)i++;
+        long now=SystemClock.elapsedRealtime();
+        if(now-lastJump<350&&jumpIndex>=0&&jumpIndex<cues.size())i=jumpIndex;
+        i=Math.max(0,Math.min(cues.size()-1,i+delta));jumpIndex=i;lastJump=now;seek(cues.get(i).start);
     }
     String id(){return trackId;}
     String error(){return error;}
