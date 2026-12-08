@@ -30,7 +30,7 @@ public final class PlaybackService extends Service {
     private final BroadcastReceiver noisy=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){if(AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(i.getAction()))pause();}};
     private final Runnable tick=new Runnable(){public void run(){
         if(playing()&&SystemClock.elapsedRealtime()-lastPersist>=3000){persist();lastPersist=SystemClock.elapsedRealtime();}
-        CaptionTimeline.Pair p=captionPair();
+        checkCaptionFile();CaptionTimeline.Pair p=captionPair();
         if(!p.current.equals(lastCurrent)||!p.next.equals(lastNext)){lastCurrent=p.current;lastNext=p.next;if(foreground)publish();}
         updateOverlay(p);handler.postDelayed(this,200);
     }};
@@ -60,7 +60,9 @@ public final class PlaybackService extends Service {
     CaptionTimeline.Pair captionPair(){return captions.at(position());}
     CaptionTimeline timeline(){return captions;}
     int captionCount(){return captions.size();}
-    void reloadCaptions(){captions=CaptionTimeline.load(this,trackId);publish();}
+    private long captionModified=-1;
+    void checkCaptionFile(){if(trackId.isEmpty())return;long mod=CaptionTimeline.file(this,trackId).lastModified();if(mod!=captionModified)reloadCaptions();}
+    void reloadCaptions(){captionModified=CaptionTimeline.file(this,trackId).lastModified();captions=CaptionTimeline.load(this,trackId);publish();}
     void setOverlay(boolean enabled){getSharedPreferences("caption_settings",MODE_PRIVATE).edit().putBoolean("overlay",enabled).apply();if(!enabled&&overlay!=null)overlay.hide();else updateOverlay(captionPair());}
     private void updateOverlay(CaptionTimeline.Pair p){
         boolean enabled=getSharedPreferences("caption_settings",MODE_PRIVATE).getBoolean("overlay",false);
@@ -81,7 +83,7 @@ public final class PlaybackService extends Service {
     void load(String id,String name,int position){
         if(id.equals(trackId)&&player!=null){title=name;publish();return;}
         clear();
-        trackId=id;title=name;error="";captions=CaptionTimeline.load(this,id);
+        trackId=id;title=name;error="";captions=CaptionTimeline.load(this,id);captionModified=CaptionTimeline.file(this,id).lastModified();
         storedPosition=getSharedPreferences("playback_positions",MODE_PRIVATE).getInt(id,position);
         try {
             MediaPlayer m=new MediaPlayer();player=m;m.setAudioAttributes(attributes);m.setWakeMode(this,PowerManager.PARTIAL_WAKE_LOCK);

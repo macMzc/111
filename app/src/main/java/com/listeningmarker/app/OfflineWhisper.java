@@ -153,7 +153,8 @@ final class OfflineWhisper {
     }
     void importModel(InputStream in,Progress p)throws Exception{int q=importAnyModel(in,p);if(q!=quality)throw new IOException("已成功导入 "+name(q)+"，请在字幕模型中选择对应档位。");}
     CaptionTimeline transcribe(File audio,Progress p)throws Exception{return transcribe(audio,p,true);}
-    CaptionTimeline transcribe(File audio,Progress p,boolean highAccuracy)throws Exception{
+    CaptionTimeline transcribe(File audio,Progress p,boolean highAccuracy)throws Exception{return transcribe(audio,p,highAccuracy,null);}
+    CaptionTimeline transcribe(File audio,Progress p,boolean highAccuracy,String checkpoint)throws Exception{
         worker=Thread.currentThread();check();if(!hasModel(context,quality))throw new IOException("请先准备所选英语模型");
         File pcm=File.createTempFile("captions-",".pcm",context.getCacheDir());
         CaptionTimeline.SentenceBuilder builder=new CaptionTimeline.SentenceBuilder();
@@ -164,6 +165,7 @@ final class OfflineWhisper {
             long samples=pcm.length()/2;
             try(RandomAccessFile in=new RandomAccessFile(pcm,"r")){
                 long offset=0;
+                if(checkpoint!=null){CaptionCheckpoint.State saved=CaptionCheckpoint.load(context,checkpoint);if(saved!=null&&saved.offset<=samples){offset=saved.offset;builder.restore(saved.timeline.snapshot());}}
                 while(offset<samples){
                     check();int n=(int)Math.min(WINDOW,samples-offset);
                     if(n<1600)break;
@@ -179,17 +181,25 @@ final class OfflineWhisper {
                         }
                         if(best>=22*RATE)cut=best;
                     }
-                    long energy=0;for(int i=0;i<cut;i++)energy+=Math.abs((int)block[i]);
+                    // Skip only sustained near-digital silence. Preserve padding and absolute times.
+                    int begin=0,end=cut,frame=RATE/50;
+                    while(begin+frame<end&&quiet(block,begin,frame))begin+=frame;
+                    while(end-frame>begin&&quiet(block,end-frame,frame))end-=frame;
+                    if(begin>RATE)begin=Math.max(0,begin-RATE/4);else begin=0;
+                    if(cut-end>RATE)end=Math.min(cut,end+RATE/4);else end=cut;
                     p.update("识别 "+(offset/RATE/60)+":"+String.format(Locale.US,"%02d",offset/RATE%60)+" — "+((offset+cut)/RATE/60)+":"+String.format(Locale.US,"%02d",(offset+cut)/RATE%60)+" / "+(samples/RATE/60)+" 分钟",10+(int)(offset*88/samples));
-                    if(energy>cut*100L){String[] rows=inferCaptions(engine,Arrays.copyOf(block,cut),Math.max(1,Math.min(4,Runtime.getRuntime().availableProcessors()-2)),highAccuracy&&quality>=2);check();builder.addRows(rows,(int)(offset*1000/RATE),cut*1000/RATE);}
+                    if(end-begin>=RATE/10){String[] rows=inferCaptions(engine,Arrays.copyOfRange(block,begin,end),Math.max(1,Math.min(4,Runtime.getRuntime().availableProcessors()-2)),highAccuracy&&quality>=2);check();builder.addRows(rows,(int)((offset+begin)*1000/RATE),(end-begin)*1000/RATE);}
                     else builder.flush();
                     offset+=cut;
+                    if(checkpoint!=null){builder.flush();CaptionCheckpoint.save(context,checkpoint,offset,builder.snapshot());}
+                    p.update("已保存识别进度",10+(int)(offset*88/samples));
                 }
             }
             CaptionTimeline timeline=builder.finish();if(timeline.size()==0)throw new IOException("未识别到字幕。可改用另一模型或导入 SRT。");
             p.update("字幕生成完成",100);return timeline;
         }finally{releaseEngine();pcm.delete();}
     }
+    private static boolean quiet(short[] block,int start,int len){long energy=0;int peak=0;for(int i=start;i<start+len;i++){int x=Math.abs((int)block[i]);energy+=x;peak=Math.max(peak,x);}return peak<400&&energy<len*70L;}
     ArrayList<Candidate> recognizeCet4(File audio,Progress p)throws Exception{
         check();File pcm=File.createTempFile("cet4-",".pcm",context.getCacheDir());
         try{

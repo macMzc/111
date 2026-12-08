@@ -89,6 +89,8 @@ final class CaptionTimeline {
             if(!t.isEmpty()&&start>=0&&end>start)out.add(new Cue(start,end,t));
             sentence.setLength(0);start=-1;end=-1;
         }
+        void restore(Collection<Cue> cues){out.addAll(cues);}
+        ArrayList<Cue> snapshot(){return new ArrayList<>(out);}
         CaptionTimeline finish(){flush();return new CaptionTimeline(out);}
         void addRows(String[] rows,int offset,int windowMs){
             for(String r:rows){
