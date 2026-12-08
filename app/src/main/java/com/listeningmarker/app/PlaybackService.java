@@ -57,22 +57,13 @@ public final class PlaybackService extends Service {
         if(Build.VERSION.SDK_INT>=33)registerReceiver(noisy,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(noisy,filter);
         handler.post(tick);
     }
-    private int sentenceTarget=-1;
-    void jumpSentence(int delta){
-        java.util.ArrayList<CaptionTimeline.Cue> list=captions.snapshot();
-        if(list.isEmpty()||!ready)return;
-        int i=sentenceTarget;
-        if(i<0){i=0;int ms=captionPosition();while(i+1<list.size()&&list.get(i+1).start<=ms)i++;}
-        i=Math.max(0,Math.min(list.size()-1,i+delta));
-        seek(list.get(i).start);sentenceTarget=i;
-    }
     int captionPosition(){return Math.min(duration,position()+(playing()?500:0));}
     CaptionTimeline.Pair captionPair(){return captions.at(captionPosition());}
     CaptionTimeline timeline(){return captions;}
     int captionCount(){return captions.size();}
     private long captionModified=-1;
     void checkCaptionFile(){if(trackId.isEmpty())return;long mod=CaptionTimeline.file(this,trackId).lastModified();if(mod!=captionModified)reloadCaptions();}
-    void reloadCaptions(){captionModified=CaptionTimeline.file(this,trackId).lastModified();captions=CaptionTimeline.load(this,trackId);publish();}
+    void reloadCaptions(){jumpIndex=-1;captionModified=CaptionTimeline.file(this,trackId).lastModified();captions=CaptionTimeline.load(this,trackId);publish();}
     void setOverlay(boolean enabled){getSharedPreferences("caption_settings",MODE_PRIVATE).edit().putBoolean("overlay",enabled).apply();if(!enabled&&overlay!=null)overlay.hide();else updateOverlay(captionPair());}
     private void updateOverlay(CaptionTimeline.Pair p){
         boolean enabled=getSharedPreferences("caption_settings",MODE_PRIVATE).getBoolean("overlay",false);
@@ -82,12 +73,14 @@ public final class PlaybackService extends Service {
     }
     private int jumpIndex=-1;private long lastJump;
     void jumpCaption(int delta){
-        java.util.ArrayList<CaptionTimeline.Cue> cues=captions.snapshot();if(cues.isEmpty())return;
+        java.util.ArrayList<CaptionTimeline.Cue> cues=captions.snapshot();if(cues.isEmpty()||!ready)return;
         int pos=captionPosition(),i=0;
         while(i+1<cues.size()&&cues.get(i+1).start<=pos)i++;
         long now=SystemClock.elapsedRealtime();
-        if(now-lastJump<350&&jumpIndex>=0&&jumpIndex<cues.size())i=jumpIndex;
-        i=Math.max(0,Math.min(cues.size()-1,i+delta));jumpIndex=i;lastJump=now;seek(cues.get(i).start);
+        if(now-lastJump<400&&jumpIndex>=0&&jumpIndex<cues.size())i=jumpIndex;
+        i=Math.max(0,Math.min(cues.size()-1,i+delta));
+        seek(cues.get(i).start);jumpIndex=i;lastJump=now;
+        if(!playing())requestPlay();
     }
     String id(){return trackId;}
     String error(){return error;}
@@ -110,17 +103,17 @@ public final class PlaybackService extends Service {
             m.setOnPreparedListener(p->{if(player!=p)return;ready=true;duration=p.getDuration();seek(storedPosition);publish();});
             m.setOnCompletionListener(p->{if(player!=p)return;storedPosition=duration;persist();abandonFocus();publish();leaveForeground();});
             m.setOnErrorListener((p,w,e)->{if(player==p){error="无法播放此音频";releasePlayer();leaveForeground();}return true;});
-            m.setOnSeekCompleteListener(p->{if(player==p){sentenceTarget=-1;persist();publish();}});
+            m.setOnSeekCompleteListener(p->{if(player==p){persist();publish();}});
             m.prepareAsync();
         }catch(Exception e){error="无法读取音频";releasePlayer();leaveForeground();}
     }
     void rename(String name){title=name;publish();}
-    void clear(){
+    void clear(){jumpIndex=-1;
         if(!trackId.isEmpty())persist();
         releasePlayer();leaveForeground();trackId="";title="";error="";duration=0;storedPosition=0;captions=new CaptionTimeline(java.util.Collections.emptyList());if(overlay!=null)overlay.hide();
     }
     private void releasePlayer(){ready=false;abandonFocus();MediaPlayer p=player;player=null;if(p!=null)try{p.release();}catch(Exception ignored){}}
-    void seek(int ms){sentenceTarget=-1;if(!ready)return;int t=Math.max(0,Math.min(ms,duration));try{player.seekTo(t,MediaPlayer.SEEK_CLOSEST);storedPosition=t;getSharedPreferences("playback_positions",MODE_PRIVATE).edit().putInt(trackId,t).apply();publish();}catch(Exception ignored){}}
+    void seek(int ms){jumpIndex=-1;if(!ready)return;int t=Math.max(0,Math.min(ms,duration));try{player.seekTo(t,MediaPlayer.SEEK_CLOSEST);storedPosition=t;getSharedPreferences("playback_positions",MODE_PRIVATE).edit().putInt(trackId,t).apply();publish();}catch(Exception ignored){}}
     void setSpeed(float v){speed=v;if(playing())try{player.setPlaybackParams(player.getPlaybackParams().setSpeed(v));}catch(Exception ignored){}publish();}
     void requestPlay(){
         if(!ready)return;

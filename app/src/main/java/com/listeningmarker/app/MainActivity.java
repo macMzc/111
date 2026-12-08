@@ -17,8 +17,8 @@ import java.io.*;
 import java.util.*;
 
 public class MainActivity extends Activity {
-    private final int BG=0xfff2f5f5, WHITE=0xffffffff, INK=0xff172e2c, MUTED=0xff647873, GREEN=0xff17675e, PALE=0xffe4f1ed, GOLD=0xffb87822;
-    private TextView currentCaption,nextCaption;private int captionQuality=1;private int exportQuality=0;private boolean preferMirror=true,generateAfterModel=true;private String pendingCaptionTrack="";
+    private final int BG=0xfff4f6f5, WHITE=0xffffffff, INK=0xff172e2c, MUTED=0xff647873, GREEN=0xff24685e, PALE=0xffeaf1ee, GOLD=0xffb87822;
+    private CaptionReaderView homeReader;private int captionQuality=1;private int exportQuality=0;private boolean preferMirror=true,generateAfterModel=true;private String pendingCaptionTrack="";
     private OfflineWhisper offlineJob; private boolean offlineBusy=false; private android.net.Uri modelImportUri;
     private final ArrayList<Track> tracks=new ArrayList<>();
     private final Handler handler=new Handler(Looper.getMainLooper());
@@ -42,16 +42,19 @@ public class MainActivity extends Activity {
     private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
     private LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.HORIZONTAL);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
     private TextView text(String s,int size,int color,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
-    private TextView button(String s,int color,int fill,Runnable action){TextView t=text(s,14,color,true);t.setGravity(Gravity.CENTER);t.setPadding(dp(7),dp(10),dp(7),dp(10));t.setMinHeight(dp(46));t.setBackground(bg(fill,12));t.setOnClickListener(v->action.run());t.setClickable(true);return t;}
+    private TextView button(String s,int color,int fill,Runnable action){TextView t=text(s,14,color,true);t.setGravity(Gravity.CENTER);t.setPadding(dp(8),dp(10),dp(8),dp(10));t.setMinHeight(dp(46));t.setBackground(bg(fill,12));t.setOnClickListener(v->action.run());t.setClickable(true);return t;}
     private void space(LinearLayout parent,int h){View v=new View(this);parent.addView(v,new LinearLayout.LayoutParams(1,dp(h)));}
     private void fill(LinearLayout parent,View v,int weight){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,weight);p.setMargins(dp(3),0,dp(3),0);parent.addView(v,p);}
     private LinearLayout panel(){LinearLayout p=column();p.setPadding(dp(16),dp(15),dp(16),dp(15));p.setBackground(bg(WHITE,18));return p;}
     private void build(){
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);LinearLayout root=column();root.setPadding(dp(16),dp(20),dp(16),dp(24));scroll.addView(root);setContentView(scroll);
-        LinearLayout header=row();TextView brand=text("听力题标",28,INK,true);header.addView(brand,new LinearLayout.LayoutParams(0,-2,1));header.addView(button("模型管理",GREEN,PALE,this::modelManager));root.addView(header);root.addView(text("LISTENING STUDIO  /  V2.9",11,MUTED,true));space(root,16);
+        LinearLayout header=row();TextView brand=text("听力题标",28,INK,true);header.addView(brand,new LinearLayout.LayoutParams(0,-2,1));header.addView(button("模型管理",GREEN,PALE,this::modelManager));root.addView(header);root.addView(text("听力练习  ·  V3.0",12,MUTED,false));space(root,16);
         LinearLayout top=row();libraryButton=button("音频库 ("+tracks.size()+")",GREEN,PALE,this::showLibrary);fill(top,libraryButton,1);fill(top,button("＋ 导入音频",WHITE,GREEN,this::importAudio),1);root.addView(top);space(root,14);
         LinearLayout card=panel();card.addView(text("正在播放",11,MUTED,true));space(card,6);filename=text("尚未导入音频",18,INK,true);card.addView(filename);space(card,12);
-        question=text("等待播放",26,GREEN,true);card.addView(question);hint=text("播放时点击下方按钮，在当前时间添加题号",12,MUTED,false);card.addView(hint);space(card,10);LinearLayout captionPanel=column();captionPanel.setBackground(bg(0xff173d37,16));captionPanel.setPadding(dp(12),dp(12),dp(12),dp(12));captionPanel.addView(text("CURRENT  ·  当前句",11,0xffa7d4c6,true));currentCaption=text("尚未生成字幕",22,WHITE,true);currentCaption.setLineSpacing(dp(3),1.08f);captionPanel.addView(currentCaption);space(captionPanel,8);captionPanel.addView(text("NEXT  ·  下一句",11,0xffa7d4c6,true));nextCaption=text("",16,0xffc6ded6,false);nextCaption.setLineSpacing(dp(2),1.05f);captionPanel.addView(nextCaption);space(captionPanel,10);LinearLayout captionButtons=row();fill(captionButtons,button("生成/校对",WHITE,GREEN,this::captionMenu),1);fill(captionButtons,button("桌面字幕",GREEN,WHITE,this::overlayMenu),1);fill(captionButtons,button("全文/锁屏",GREEN,WHITE,this::openCaptionScreen),1);captionPanel.addView(captionButtons);card.addView(captionPanel);space(card,10);
+        question=text("等待播放",26,GREEN,true);card.addView(question);hint=text("播放时点击下方按钮，在当前时间添加题号",12,MUTED,false);card.addView(hint);space(card,10);LinearLayout captionPanel=column();captionPanel.addView(text("全文跟读",14,INK,true));space(captionPanel,8);
+        homeReader=new CaptionReaderView(this);homeReader.setFont(17);homeReader.setSeek(ms->{if(playback!=null)playback.seek(ms);});homeReader.setClipToOutline(true);homeReader.setBackground(bg(0xff182129,14));captionPanel.addView(homeReader,new LinearLayout.LayoutParams(-1,dp(156)));
+        space(captionPanel,8);LinearLayout sentenceNav=row();fill(sentenceNav,button("上一句",GREEN,PALE,()->jumpSentence(-1)),1);fill(sentenceNav,button("重听本句",GREEN,PALE,()->jumpSentence(0)),1);fill(sentenceNav,button("下一句",GREEN,PALE,()->jumpSentence(1)),1);captionPanel.addView(sentenceNav);
+        space(captionPanel,8);LinearLayout captionButtons=row();fill(captionButtons,button("字幕管理",GREEN,PALE,this::captionMenu),1);fill(captionButtons,button("桌面字幕",GREEN,PALE,this::overlayMenu),1);fill(captionButtons,button("全文/锁屏",GREEN,PALE,this::openCaptionScreen),1);captionPanel.addView(captionButtons);card.addView(captionPanel);space(card,10);
         rail=new MarkRail();card.addView(rail,new LinearLayout.LayoutParams(-1,dp(34)));
         seek=new SeekBar(this);seek.setMax(1000);seek.setProgressTintList(ColorStateList.valueOf(GREEN));seek.setThumbTintList(ColorStateList.valueOf(GREEN));card.addView(seek);seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){dragging=true;}public void onStopTrackingTouch(SeekBar s){dragging=false;if(ready)jump((int)((long)s.getProgress()*duration/1000));}public void onProgressChanged(SeekBar s,int p,boolean user){if(user&&ready)elapsed.setText(time((int)((long)p*duration/1000)));}});
         LinearLayout times=row();elapsed=text("00:00",13,MUTED,false);total=text("00:00",13,MUTED,false);times.addView(elapsed,new LinearLayout.LayoutParams(0,-2,1));times.addView(total);card.addView(times);space(card,12);
@@ -190,11 +193,9 @@ public class MainActivity extends Activity {
         playback.setOverlay(!on);toast(on?"桌面字幕已关闭":"桌面字幕已开启，播放时显示；可拖动或关闭");
     }
     private void openCaptionScreen(){if(playback==null||playback.captionCount()==0){toast("请先生成或导入字幕");return;}startActivity(new Intent(this,CaptionScreenActivity.class));}
-    private void updateCaptionViews(){
-        if(currentCaption==null)return;
-        if(playback==null||playback.captionCount()==0){currentCaption.setText("尚未生成字幕");nextCaption.setText("");return;}
-        CaptionTimeline.Pair p=playback.captionPair();currentCaption.setText(p.current.isEmpty()?"…":p.current);nextCaption.setText(p.next.isEmpty()?"":p.next);
-    }
+    private void jumpSentence(int delta){if(playback==null||playback.captionCount()==0){toast("请先导入或生成字幕");return;}playback.jumpCaption(delta);}
+    private final CaptionTimeline emptyCaptions=new CaptionTimeline(java.util.Collections.emptyList());
+    private void updateCaptionViews(){if(homeReader!=null)homeReader.update(playback==null?emptyCaptions:playback.timeline(),playback==null?0:playback.captionPosition());}
     private void offlineMenu(){
         if(offlineBusy){toast("已有离线任务正在运行");return;}
         try{
