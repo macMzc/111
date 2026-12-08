@@ -3,6 +3,7 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.os.*;
+import android.util.AtomicFile;
 import java.io.*;
 import org.json.*;
 final public class CaptionJobService extends Service{
