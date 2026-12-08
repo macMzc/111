@@ -8,7 +8,7 @@ public final class CaptionScreenActivity extends Activity{
  private PlaybackService playback;private boolean bound;private CaptionReaderView reader;private Button play;private TextView info;private int font=22;
  private final Handler h=new Handler(Looper.getMainLooper());
  private final ServiceConnection connection=new ServiceConnection(){public void onServiceConnected(ComponentName n,IBinder b){playback=((PlaybackService.LocalBinder)b).service();refresh();}public void onServiceDisconnected(ComponentName n){playback=null;}};
- private final Runnable tick=new Runnable(){public void run(){refresh();h.postDelayed(this,150);}};
+ private final Runnable tick=new Runnable(){public void run(){refresh();h.postDelayed(this,50);}};
  @Override public void onCreate(Bundle b){super.onCreate(b);if(Build.VERSION.SDK_INT>=27)setShowWhenLocked(true);else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED);
  LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(0xff092f80);
  LinearLayout top=new LinearLayout(this);top.addView(button("返回",this::finish));info=new TextView(this);info.setText("全文跟读");info.setTextColor(-1);info.setGravity(Gravity.CENTER);top.addView(info,new LinearLayout.LayoutParams(0,-1,1));top.addView(button("主题",()->reader.cycleTheme()));root.addView(top);
@@ -17,6 +17,6 @@ public final class CaptionScreenActivity extends Activity{
  LinearLayout bar=new LinearLayout(this);bar.addView(button("−5 秒",()->{if(playback!=null)playback.seek(playback.position()-5000);}));play=button("播放",()->{if(playback!=null){if(playback.playing())playback.pause();else playback.requestPlay();}});bar.addView(play,new LinearLayout.LayoutParams(0,-2,1));bar.addView(button("＋5 秒",()->{if(playback!=null)playback.seek(playback.position()+5000);}));root.addView(bar);setContentView(root);
  bound=bindService(new Intent(this,PlaybackService.class),connection,Context.BIND_AUTO_CREATE);h.post(tick);}
  private Button button(String s,Runnable r){Button b=new Button(this);b.setText(s);b.setOnClickListener(v->r.run());return b;}
- private void refresh(){if(playback==null)return;reader.update(playback.timeline(),playback.position());play.setText(playback.playing()?"暂停":"播放");info.setText("全文跟读 · "+playback.captionCount()+" 句");}
+ private void refresh(){if(playback==null)return;reader.update(playback.timeline(),playback.captionPosition());play.setText(playback.playing()?"暂停":"播放");info.setText("全文跟读 · "+playback.captionCount()+" 句");}
  @Override protected void onDestroy(){h.removeCallbacks(tick);if(bound)unbindService(connection);super.onDestroy();}
 }

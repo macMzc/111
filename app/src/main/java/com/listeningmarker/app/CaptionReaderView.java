@@ -42,6 +42,6 @@ final class CaptionReaderView extends LinearLayout{
         }
         highlight(t.activeIndex(ms));
     }
-    private void paint(int i,boolean on){if(i<0||i>=views.size())return;TextView v=views.get(i);v.setTextColor(on?accent:ink);v.setBackgroundColor(on?highlight:android.graphics.Color.TRANSPARENT);v.setTypeface(Typeface.DEFAULT,on?Typeface.BOLD:Typeface.NORMAL);}
-    private void highlight(int i){if(i==active)return;paint(active,false);active=i;paint(i,true);if(follow&&i>=0&&i<views.size()){TextView v=views.get(i);scroll.post(()->{if(follow&&active==i)scroll.smoothScrollTo(0,Math.max(0,v.getTop()-scroll.getHeight()/3));});}}
+    private void paint(int i,boolean on){if(i<0||i>=views.size())return;TextView v=views.get(i);v.setTextColor(on?accent:ink);v.setBackgroundColor(on?highlight:android.graphics.Color.TRANSPARENT);v.setTypeface(Typeface.DEFAULT,Typeface.NORMAL);}
+    private void highlight(int i){if(i==active)return;paint(active,false);active=i;paint(i,true);if(follow&&i>=0&&i<views.size()){TextView v=views.get(i);scroll.post(()->{if(follow&&active==i)scroll.scrollTo(0,Math.max(0,v.getTop()-scroll.getHeight()/3));});}}
 }

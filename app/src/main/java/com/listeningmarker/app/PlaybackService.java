@@ -25,14 +25,14 @@ public final class PlaybackService extends Service {
     private CaptionTimeline captions=new CaptionTimeline(java.util.Collections.emptyList());
     private CaptionOverlay overlay;
     private String lastCurrent="",lastNext="";
-    private long lastPersist;
+    private long lastPersist,lastCaptionCheck;
     private final AudioAttributes attributes=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
     private final BroadcastReceiver noisy=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){if(AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(i.getAction()))pause();}};
     private final Runnable tick=new Runnable(){public void run(){
         if(playing()&&SystemClock.elapsedRealtime()-lastPersist>=3000){persist();lastPersist=SystemClock.elapsedRealtime();}
-        checkCaptionFile();CaptionTimeline.Pair p=captionPair();
+        if(SystemClock.elapsedRealtime()-lastCaptionCheck>=2000){lastCaptionCheck=SystemClock.elapsedRealtime();checkCaptionFile();}CaptionTimeline.Pair p=captionPair();
         if(!p.current.equals(lastCurrent)||!p.next.equals(lastNext)){lastCurrent=p.current;lastNext=p.next;if(foreground)publish();}
-        updateOverlay(p);handler.postDelayed(this,200);
+        updateOverlay(p);handler.postDelayed(this,50);
     }};
     public final class LocalBinder extends Binder {PlaybackService service(){return PlaybackService.this;}}
     @Override public IBinder onBind(Intent i){return binder;}
@@ -57,7 +57,8 @@ public final class PlaybackService extends Service {
         if(Build.VERSION.SDK_INT>=33)registerReceiver(noisy,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(noisy,filter);
         handler.post(tick);
     }
-    CaptionTimeline.Pair captionPair(){return captions.at(position());}
+    int captionPosition(){return Math.min(duration,position()+(playing()?500:0));}
+    CaptionTimeline.Pair captionPair(){return captions.at(captionPosition());}
     CaptionTimeline timeline(){return captions;}
     int captionCount(){return captions.size();}
     private long captionModified=-1;
@@ -68,7 +69,7 @@ public final class PlaybackService extends Service {
         boolean enabled=getSharedPreferences("caption_settings",MODE_PRIVATE).getBoolean("overlay",false);
         if(!enabled||!foreground||captions.size()==0||!android.provider.Settings.canDrawOverlays(this)){if(overlay!=null)overlay.hide();return;}
         if(overlay==null)overlay=new CaptionOverlay(this);
-        if(!overlay.visible())overlay.show(()->setOverlay(false),this::seek);overlay.update(captions,position());
+        if(!overlay.visible())overlay.show(()->setOverlay(false),this::seek);overlay.update(captions,captionPosition());
     }
     String id(){return trackId;}
     String error(){return error;}
