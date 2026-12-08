@@ -34,8 +34,12 @@ jobs:
         run: |
           javac -d /tmp/cet4-test app/src/main/java/com/listeningmarker/app/ReferenceMatch.java tests/ReferenceMatchTest.java
           java -cp /tmp/cet4-test com.listeningmarker.app.ReferenceMatchTest
+      - name: Test serialized seek queue
+        run: |
+          javac -d /tmp/cet4-test app/src/main/java/com/listeningmarker/app/SeekQueue.java tests/SeekQueueTest.java
+          java -cp /tmp/cet4-test com.listeningmarker.app.SeekQueueTest
       - run: gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: ListeningMarker-v30-APK
+          name: ListeningMarker-v31-APK
           path: app/build/outputs/apk/debug/app-debug.apk

@@ -21,6 +21,9 @@ public final class PlaybackService extends Service {
     private boolean ready, foreground, focusHeld;
     private String trackId="", title="", error="";
     private int duration, storedPosition;
+    private final SeekQueue seekQueue=new SeekQueue();
+    private boolean resumeAfterSeek;
+    private int syncUntil=-1;
     private float speed=1f;
     private CaptionTimeline captions=new CaptionTimeline(java.util.Collections.emptyList());
     private CaptionOverlay overlay;
@@ -57,7 +60,7 @@ public final class PlaybackService extends Service {
         if(Build.VERSION.SDK_INT>=33)registerReceiver(noisy,filter,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(noisy,filter);
         handler.post(tick);
     }
-    int captionPosition(){return Math.min(duration,position()+(playing()?500:0));}
+    int captionPosition(){int p=position();return Math.min(duration,p+(!seekQueue.busy()&&playing()&&p>=syncUntil?500:0));}
     CaptionTimeline.Pair captionPair(){return captions.at(captionPosition());}
     CaptionTimeline timeline(){return captions;}
     int captionCount(){return captions.size();}
@@ -71,15 +74,14 @@ public final class PlaybackService extends Service {
         if(overlay==null)overlay=new CaptionOverlay(this);
         if(!overlay.visible())overlay.show(()->setOverlay(false),this::seek,this::jumpCaption);overlay.update(captions,captionPosition());
     }
-    private int jumpIndex=-1;private long lastJump;
+    private int jumpIndex=-1;
     void jumpCaption(int delta){
         java.util.ArrayList<CaptionTimeline.Cue> cues=captions.snapshot();if(cues.isEmpty()||!ready)return;
         int pos=captionPosition(),i=0;
         while(i+1<cues.size()&&cues.get(i+1).start<=pos)i++;
-        long now=SystemClock.elapsedRealtime();
-        if(now-lastJump<400&&jumpIndex>=0&&jumpIndex<cues.size())i=jumpIndex;
+        if(seekQueue.busy()&&jumpIndex>=0&&jumpIndex<cues.size())i=jumpIndex;
         i=Math.max(0,Math.min(cues.size()-1,i+delta));
-        seek(cues.get(i).start);jumpIndex=i;lastJump=now;
+        seek(cues.get(i).start);jumpIndex=i;
         if(!playing())requestPlay();
     }
     String id(){return trackId;}
@@ -87,8 +89,10 @@ public final class PlaybackService extends Service {
     boolean ready(){return ready;}
     int duration(){return duration;}
     float speed(){return speed;}
-    int position(){try{return ready&&player!=null?player.getCurrentPosition():storedPosition;}catch(Exception e){return storedPosition;}}
-    boolean playing(){try{return ready&&player!=null&&player.isPlaying();}catch(Exception e){return false;}}
+    int position(){if(seekQueue.busy())return seekQueue.target();return actualPosition();}
+    private int actualPosition(){try{return ready&&player!=null?player.getCurrentPosition():storedPosition;}catch(Exception e){return storedPosition;}}
+    boolean playing(){if(seekQueue.busy())return resumeAfterSeek;return actuallyPlaying();}
+    private boolean actuallyPlaying(){try{return ready&&player!=null&&player.isPlaying();}catch(Exception e){return false;}}
     private void persist(){if(trackId.isEmpty())return;storedPosition=position();getSharedPreferences("playback_positions",MODE_PRIVATE).edit().putInt(trackId,storedPosition).apply();}
     private void abandonFocus(){if(focusHeld){focusHeld=false;audioManager.abandonAudioFocusRequest(focus);}}
     private void leaveForeground(){if(foreground){foreground=false;stopForeground(STOP_FOREGROUND_REMOVE);}if(session!=null)session.setActive(false);if(overlay!=null)overlay.hide();stopSelf();}
@@ -103,7 +107,7 @@ public final class PlaybackService extends Service {
             m.setOnPreparedListener(p->{if(player!=p)return;ready=true;duration=p.getDuration();seek(storedPosition);publish();});
             m.setOnCompletionListener(p->{if(player!=p)return;storedPosition=duration;persist();abandonFocus();publish();leaveForeground();});
             m.setOnErrorListener((p,w,e)->{if(player==p){error="无法播放此音频";releasePlayer();leaveForeground();}return true;});
-            m.setOnSeekCompleteListener(p->{if(player==p){persist();publish();}});
+            m.setOnSeekCompleteListener(p->{if(player==p)finishSeek();});
             m.prepareAsync();
         }catch(Exception e){error="无法读取音频";releasePlayer();leaveForeground();}
     }
@@ -112,9 +116,37 @@ public final class PlaybackService extends Service {
         if(!trackId.isEmpty())persist();
         releasePlayer();leaveForeground();trackId="";title="";error="";duration=0;storedPosition=0;captions=new CaptionTimeline(java.util.Collections.emptyList());if(overlay!=null)overlay.hide();
     }
-    private void releasePlayer(){ready=false;abandonFocus();MediaPlayer p=player;player=null;if(p!=null)try{p.release();}catch(Exception ignored){}}
-    void seek(int ms){jumpIndex=-1;if(!ready)return;int t=Math.max(0,Math.min(ms,duration));try{player.seekTo(t,MediaPlayer.SEEK_CLOSEST);storedPosition=t;getSharedPreferences("playback_positions",MODE_PRIVATE).edit().putInt(trackId,t).apply();publish();}catch(Exception ignored){}}
-    void setSpeed(float v){speed=v;if(playing())try{player.setPlaybackParams(player.getPlaybackParams().setSpeed(v));}catch(Exception ignored){}publish();}
+    private void releasePlayer(){seekQueue.reset();resumeAfterSeek=false;syncUntil=-1;ready=false;abandonFocus();MediaPlayer p=player;player=null;if(p!=null)try{p.release();}catch(Exception ignored){}}
+    void seek(int ms){
+        jumpIndex=-1;if(!ready||player==null)return;
+        int t=Math.max(0,Math.min(ms,duration));
+        if(!seekQueue.busy()){
+            resumeAfterSeek=actuallyPlaying();
+            if(resumeAfterSeek)try{player.pause();}catch(Exception ignored){}
+        }
+        int next=seekQueue.request(t);storedPosition=t;
+        if(next>=0)dispatchSeek(next);
+        publish();
+    }
+    private void dispatchSeek(int target){
+        try{player.seekTo((long)target,MediaPlayer.SEEK_CLOSEST);}
+        catch(Exception e){seekQueue.reset();resumeAfterSeek=false;jumpIndex=-1;error="定位失败，请重试";persist();publish();}
+    }
+    private void finishSeek(){
+        if(!seekQueue.busy())return;
+        int target=seekQueue.target(),next=seekQueue.complete();
+        if(next>=0){dispatchSeek(next);return;}
+        jumpIndex=-1;storedPosition=actualPosition();
+        // Do not allow the normal look-ahead to select the next cue immediately after a seek.
+        syncUntil=Math.min(duration,Math.max(target,storedPosition)+500);
+        boolean resume=resumeAfterSeek;resumeAfterSeek=false;
+        if(resume&&focusHeld){
+            try{player.start();player.setPlaybackParams(player.getPlaybackParams().setSpeed(speed));}
+            catch(Exception e){error="恢复播放失败";abandonFocus();}
+        }
+        persist();publish();
+    }
+    void setSpeed(float v){speed=v;if(actuallyPlaying())try{player.setPlaybackParams(player.getPlaybackParams().setSpeed(v));}catch(Exception ignored){}publish();}
     void requestPlay(){
         if(!ready)return;
         Intent i=new Intent(this,PlaybackService.class).setAction(PLAY);
@@ -133,14 +165,16 @@ public final class PlaybackService extends Service {
             if(!focusHeld){focusHeld=audioManager.requestAudioFocus(focus)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED;}
             if(!focusHeld){error="其他应用正在占用音频";publish();leaveForeground();return;}
             error="";
-            if(position()>=duration-100)seek(0);
+            if(!seekQueue.busy()&&position()>=duration-100)seek(0);
+            if(seekQueue.busy()){resumeAfterSeek=true;publish();return;}
             player.start();
             try{player.setPlaybackParams(player.getPlaybackParams().setSpeed(speed));}catch(Exception ignored){}
             publish();
         }catch(Exception e){error="后台播放启动失败："+e.getClass().getSimpleName();pause();leaveForeground();}
     }
     void pause(){
-        if(playing())try{player.pause();}catch(Exception ignored){}
+        resumeAfterSeek=false;
+        if(actuallyPlaying())try{player.pause();}catch(Exception ignored){}
         persist();abandonFocus();publish();
     }
     private void stopPlayback(){pause();leaveForeground();}
@@ -179,7 +213,7 @@ public final class PlaybackService extends Service {
         updateOverlay(cp);
         long actions=PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PAUSE|PlaybackState.ACTION_PLAY_PAUSE|PlaybackState.ACTION_SEEK_TO|PlaybackState.ACTION_STOP|PlaybackState.ACTION_SKIP_TO_PREVIOUS|PlaybackState.ACTION_SKIP_TO_NEXT;
         boolean running=playing();
-        session.setPlaybackState(new PlaybackState.Builder().setActions(actions).setState(running?PlaybackState.STATE_PLAYING:ready?PlaybackState.STATE_PAUSED:PlaybackState.STATE_NONE,position(),running?speed:0f).build());
+        session.setPlaybackState(new PlaybackState.Builder().setActions(actions).setState(running?PlaybackState.STATE_PLAYING:ready?PlaybackState.STATE_PAUSED:PlaybackState.STATE_NONE,position(),running&&!seekQueue.busy()?speed:0f).build());
         if(foreground)getSystemService(NotificationManager.class).notify(NOTIFICATION,notification());
     }
     @Override public void onDestroy(){handler.removeCallbacks(tick);if(overlay!=null)overlay.hide();persist();releasePlayer();try{unregisterReceiver(noisy);}catch(Exception ignored){}if(session!=null){session.setActive(false);session.release();}stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}

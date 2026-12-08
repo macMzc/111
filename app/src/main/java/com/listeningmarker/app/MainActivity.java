@@ -48,7 +48,7 @@ public class MainActivity extends Activity {
     private LinearLayout panel(){LinearLayout p=column();p.setPadding(dp(16),dp(15),dp(16),dp(15));p.setBackground(bg(WHITE,18));return p;}
     private void build(){
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);LinearLayout root=column();root.setPadding(dp(16),dp(20),dp(16),dp(24));scroll.addView(root);setContentView(scroll);
-        LinearLayout header=row();TextView brand=text("听力题标",28,INK,true);header.addView(brand,new LinearLayout.LayoutParams(0,-2,1));header.addView(button("模型管理",GREEN,PALE,this::modelManager));root.addView(header);root.addView(text("听力练习  ·  V3.0",12,MUTED,false));space(root,16);
+        LinearLayout header=row();TextView brand=text("听力题标",28,INK,true);header.addView(brand,new LinearLayout.LayoutParams(0,-2,1));header.addView(button("模型管理",GREEN,PALE,this::modelManager));root.addView(header);root.addView(text("听力练习  ·  V3.1",12,MUTED,false));space(root,16);
         LinearLayout top=row();libraryButton=button("音频库 ("+tracks.size()+")",GREEN,PALE,this::showLibrary);fill(top,libraryButton,1);fill(top,button("＋ 导入音频",WHITE,GREEN,this::importAudio),1);root.addView(top);space(root,14);
         LinearLayout card=panel();card.addView(text("正在播放",11,MUTED,true));space(card,6);filename=text("尚未导入音频",18,INK,true);card.addView(filename);space(card,12);
         question=text("等待播放",26,GREEN,true);card.addView(question);hint=text("播放时点击下方按钮，在当前时间添加题号",12,MUTED,false);card.addView(hint);space(card,10);LinearLayout captionPanel=column();captionPanel.addView(text("全文跟读",14,INK,true));space(captionPanel,8);
